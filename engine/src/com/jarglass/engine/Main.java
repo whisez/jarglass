@@ -1,0 +1,92 @@
+package com.jarglass.engine;
+
+import com.jarglass.engine.deobf.DeobfPipeline;
+import com.jarglass.engine.protect.JarProtector;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * CLI entry.
+ *   analyze   <jar>
+ *   decompile <base64-json-config>
+ *   versions  <cacheDir>
+ */
+public final class Main {
+    public static void main(String[] args) {
+        // Turkish (and other) locales break case-insensitive ASCII handling ("META-INF" -> "meta-ınf").
+        java.util.Locale.setDefault(java.util.Locale.ROOT);
+        Out.init();
+        if (args.length < 1) {
+            System.err.println("usage: analyze <jar> | decompile <base64 json> | versions <cacheDir>");
+            System.exit(2);
+        }
+        int code = 0;
+        try {
+            switch (args[0]) {
+                case "analyze" -> {
+                    Path p = Paths.get(args[1]).toAbsolutePath();
+                    JarContents jar = JarContents.read(p);
+                    Analyzer.Result r = Analyzer.analyze(jar, true);
+                    r.path = p.toString();
+                    Out.emitObject("analysis", r);
+                }
+                case "scan" -> {
+                    long t0 = System.currentTimeMillis();
+                    Path p = Paths.get(args[1]).toAbsolutePath();
+                    JarContents jar = JarContents.read(p);
+                    Analyzer.Result a = Analyzer.analyze(jar, false);
+                    DeobfPipeline.Report rep = DeobfPipeline.run(jar.entries);
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("file", p.getFileName().toString());
+                    m.put("path", p.toString());
+                    m.put("modName", a.modName);
+                    m.put("loader", a.loaderLabel);
+                    m.put("durationMs", System.currentTimeMillis() - t0);
+                    m.put("pipeline", rep.toMap());
+                    m.put("securityFindings", rep.securityFindings.stream().limit(250).map(f -> f.toMap()).toList());
+                    Out.emit("scan", m);
+                }
+                case "decompile" -> {
+                    String json = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
+                    DecompileJob.Config cfg = Out.GSON.fromJson(json, DecompileJob.Config.class);
+                    new DecompileJob(cfg).run();
+                }
+                case "protect" -> {
+                    String json = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
+                    JarProtector.Config cfg = Out.GSON.fromJson(json, JarProtector.Config.class);
+                    JarProtector.Result pr = JarProtector.protect(cfg);
+                    Out.emitObject("protect_done", pr);
+                }
+                case "versions" -> {
+                    Path cache = args.length > 1 ? Paths.get(args[1]) : Paths.get(System.getProperty("user.home"), ".jarglass", "cache");
+                    List<String> list = new MappingProvider(cache).releaseVersions();
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("list", list);
+                    Out.emit("versions", m);
+                }
+                case "match" -> {
+                    // diagnostics: match <jar> <mcVersion> <cacheDir> <dumpFile>
+                    DecompileJob.Config cfg = new DecompileJob.Config();
+                    cfg.input = args[1];
+                    cfg.mcVersion = args[2];
+                    cfg.cacheDir = args[3];
+                    new DecompileJob(cfg).matchOnly(Paths.get(args[4]));
+                }
+                default -> throw new IllegalArgumentException("Bilinmeyen komut: " + args[0]);
+            }
+        } catch (Throwable t) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("msg", t.getMessage() != null ? t.getMessage() : t.toString());
+            m.put("detail", t.toString());
+            Out.emit("error", m);
+            t.printStackTrace();
+            code = 1;
+        }
+        System.exit(code);
+    }
+}

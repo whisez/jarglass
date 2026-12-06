@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JarGlass</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="motion.css">
+  <link rel="stylesheet" href="effects.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="g-silver" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#c9cbd1"/><stop offset="1" stop-color="#8d9098"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-jar" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96 12 12.01l8.73-5.05"/><path d="M12 22.08V12"/><path d="M16.5 9.4 7.55 4.24"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></symbol>
+  <symbol id="i-filecode" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20 7 4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-zip" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1"/></symbol>
+  <symbol id="i-coffee" viewBox="0 0 24 24"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+  <symbol id="i-report" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5"/><path d="M12 12v10"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="1.2"/><circle cx="17.5" cy="10.5" r="1.2"/><circle cx="8.5" cy="7.5" r="1.2"/><circle cx="6.5" cy="12.5" r="1.2"/><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.7-.7 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.7 1.7-1.7H16a6 6 0 0 0 6-6c0-4.9-4.5-8.4-10-8.4z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 48 48">
+    <path d="M17 6h14v5l4 4v24a5 5 0 0 1-5 5H18a5 5 0 0 1-5-5V15l4-4z" fill="url(#g-silver)" fill-opacity=".14" stroke="url(#g-silver)" stroke-width="2.2" stroke-linejoin="round"/>
+    <rect x="15.5" y="3.5" width="17" height="5" rx="1.6" fill="url(#g-silver)"/>
+    <path d="M21 22l-4 5 4 5M27 22l4 5-4 5" fill="none" stroke="url(#g-silver)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+
+<div class="bg" aria-hidden="true"><i class="aurora a1"></i><i class="aurora a2"></i><i class="aurora a3"></i><i class="storm-flash"></i><canvas id="fxCanvas" class="fx-canvas"></canvas><i class="grain"></i></div>
+
+<div id="app">
+  <header class="titlebar">
+    <div class="brand">
+      <svg class="logo"><use href="#i-logo"/></svg>
+      <span class="brand-name">JarGlass</span>
+    </div>
+    <nav class="topnav" aria-label="Bölümler">
+      <button class="nav-btn active" data-view="home"><svg><use href="#i-jar"/></svg><span>Çıkar</span></button>
+      <button class="nav-btn" data-view="browser"><svg><use href="#i-code"/></svg><span>Gezgin</span></button>
+      <button class="nav-btn" data-view="history"><svg><use href="#i-history"/></svg><span>Geçmiş</span></button>
+      <button class="nav-btn" data-view="settings"><svg><use href="#i-settings"/></svg><span>Ayarlar</span></button>
+    </nav>
+    <div class="title-center" id="titleStatus"></div>
+    <div class="top-tools">
+      <button class="icon-btn" id="btnShowPlayer" title="Oynatıcıyı göster" hidden><svg><use href="#i-music"/></svg></button>
+      <button class="icon-btn" id="btnTheme" title="Renk ve efektler"><svg><use href="#i-palette"/></svg></button>
+    </div>
+  </header>
+
+  <aside class="lyrics-rail left" id="lyricsLeft" aria-label="Şarkı sözleri"></aside>
+  <aside class="lyrics-rail right" id="lyricsRight" aria-hidden="true"></aside>
+
+  <main id="main">
+    <!-- ======================== HOME ======================== -->
+    <section class="view active" id="view-home">
+      <!-- empty -->
+      <div class="home-empty" id="homeEmpty">
+        <div class="drop glass" id="dropZone" tabindex="0" role="button" aria-label="JAR dosyası seç">
+          <div class="drop-bolt">
+            <svg class="drop-icon"><use href="#i-bolt"/></svg>
+          </div>
+          <h1>JAR dosyasını buraya bırak</h1>
+          <p>veya <u>tıklayıp seç</u> — birden fazla dosya ya da bütün bir <b>mods</b> klasörü de olur</p>
+          <div class="chips">
+            <span class="chip">Fabric</span><span class="chip">Forge</span><span class="chip">NeoForge</span><span class="chip">Quilt</span>
+            <span class="chip">Eski Forge 1.7–1.16</span><span class="chip">Bukkit / Paper</span><span class="chip">Normal Java</span>
+          </div>
+        </div>
+        <div class="features">
+          <div class="feature glass"><svg><use href="#i-sparkle"/></svg><div><b>4 decompiler</b><span>Vineflower 1.12 + 1.10, CFR, Procyon — çözülemeyen metotlar tek tek onarılır</span></div></div>
+          <div class="feature glass"><svg><use href="#i-tag"/></svg><div><b>Gerçek isimler</b><span>class_1234 / m_1234_ / func_1234 → Mojang, Yarn veya MCP isimleri</span></div></div>
+          <div class="feature glass"><svg><use href="#i-merge"/></svg><div><b>Mixin uyumlu</b><span>Mixin hedefleri, access widener ve AT dosyaları da çevrilir</span></div></div>
+          <div class="feature glass"><svg><use href="#i-layers"/></svg><div><b>İç içe JAR</b><span>Jar-in-Jar, JarJar ve multi-release sınıflar ayrı ayrı çıkarılır</span></div></div>
+        </div>
+      </div>
+
+      <!-- single -->
+      <div class="home-single hidden" id="homeSingle">
+        <div class="mod-card glass" id="modCard"></div>
+        <div class="single-grid">
+          <div class="glass panel" id="statsPanel"></div>
+          <div class="glass panel options" id="optionsPanel"></div>
+        </div>
+        <div class="action-bar">
+          <button class="btn ghost" id="btnClear"><svg><use href="#i-x"/></svg>Vazgeç</button>
+          <button class="btn ghost" id="btnAddMore"><svg><use href="#i-plus"/></svg>Başka JAR ekle</button>
+          <div class="grow"></div>
+          <button class="btn shield" id="btnOpenProtect"><svg><use href="#i-shield"/></svg>JAR'ı Koru (15 Katman)</button>
+          <button class="btn electric" id="btnScan"><svg><use href="#i-bolt"/></svg>Deobf + Güvenlik Tara</button>
+          <button class="btn primary big" id="btnStart"><svg><use href="#i-play"/></svg>Aç (Kaynak Kodu Çıkar)</button>
+        </div>
+      </div>
+
+      <!-- queue -->
+      <div class="home-queue hidden" id="homeQueue">
+        <div class="queue-head">
+          <div>
+            <h2 id="queueTitle">Sıra</h2>
+            <p class="muted" id="queueSub"></p>
+          </div>
+          <div class="grow"></div>
+          <button class="btn ghost" id="btnQueueClear"><svg><use href="#i-x"/></svg>Temizle</button>
+          <button class="btn ghost" id="btnQueueAdd"><svg><use href="#i-plus"/></svg>Ekle</button>
+          <button class="btn primary" id="btnQueueStart"><svg><use href="#i-play"/></svg>Hepsini çıkar</button>
+        </div>
+        <div class="queue-body">
+          <div class="queue-list glass" id="queueList"></div>
+          <div class="glass panel options" id="queueOptions"></div>
+        </div>
+      </div>
+
+      <!-- running -->
+      <div class="home-run hidden" id="homeRun">
+        <div class="run-top glass">
+          <div class="run-mod" id="runMod"></div>
+          <div class="run-meter">
+            <div class="bolt-meter" id="ring">
+              <svg class="bolt-svg" viewBox="0 0 100 120" aria-hidden="true">
+                <defs>
+                  <linearGradient id="boltGrad" x1="0" y1="1" x2="0" y2="0">
+                    <stop offset="0%" stop-color="var(--accent)"/>
+                    <stop offset="65%" stop-color="var(--accent-strong)"/>
+                    <stop offset="100%" stop-color="#ffffff"/>
+                  </linearGradient>
+                  <clipPath id="boltClip">
+                    <rect id="boltFillRect" x="0" y="120" width="100" height="0"/>
+                  </clipPath>
+                </defs>
+                <polygon class="bolt-bg" points="58 6 14 66 48 66 40 114 86 52 52 52 58 6"/>
+                <polygon class="bolt-fg" clip-path="url(#boltClip)" points="58 6 14 66 48 66 40 114 86 52 52 52 58 6"/>
+                <path class="bolt-arc a-left" d="M16 32 L6 46 L14 48 L4 64"/>
+                <path class="bolt-arc a-right" d="M84 26 L94 40 L86 44 L96 58"/>
+              </svg>
+              <div class="bolt-text"><b id="ringPct">0%</b><span id="ringEta">hazırlanıyor</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="run-grid">
+          <div class="glass panel stages" id="stageList"></div>
+          <div class="glass panel console">
+            <div class="panel-head"><span>Günlük</span><div class="grow"></div><span class="muted mono" id="runCurrent"></span></div>
+            <div class="log mono" id="log"></div>
+          </div>
+        </div>
+        <div class="action-bar">
+          <div class="muted" id="runQueueInfo"></div>
+          <div class="grow"></div>
+          <button class="btn danger" id="btnCancel"><svg><use href="#i-x"/></svg>İptal et</button>
+        </div>
+      </div>
+
+      <!-- done -->
+      <div class="home-done hidden" id="homeDone"></div>
+
+      <!-- detailed deobf + security report -->
+      <div class="home-report hidden" id="homeReport"></div>
+
+      <!-- 15-layer JAR protector -->
+      <div class="home-protect hidden" id="homeProtect"></div>
+    </section>
+
+    <!-- ======================== BROWSER ======================== -->
+    <section class="view" id="view-browser">
+      <div class="browser-empty glass hidden" id="browserEmpty">
+        <svg><use href="#i-code"/></svg>
+        <h2>Henüz açık proje yok</h2>
+        <p class="muted">Bir JAR çıkardığında ya da geçmişten bir öğe seçtiğinde kaynak kodu burada gezebilirsin.</p>
+      </div>
+      <div class="browser" id="browser">
+        <aside class="tree-pane glass">
+          <div class="tree-head">
+            <div class="tree-title" id="treeTitle">—</div>
+            <div class="search">
+              <svg><use href="#i-search"/></svg>
+              <input id="treeSearch" placeholder="Dosya ara  (Ctrl+P)" spellcheck="false" autocomplete="off">
+            </div>
+          </div>
+          <div class="tree" id="tree"></div>
+        </aside>
+        <section class="code-pane glass">
+          <div class="code-head">
+            <div class="crumbs" id="crumbs"><span class="muted">Bir dosya seç</span></div>
+            <div class="grow"></div>
+            <span class="muted mono small" id="codeMeta"></span>
+            <button class="icon-btn" id="btnCopy" title="Kopyala"><svg><use href="#i-copy"/></svg></button>
+            <button class="icon-btn" id="btnReveal" title="Klasörde göster"><svg><use href="#i-folder"/></svg></button>
+            <button class="icon-btn" id="btnVscode" title="VS Code'da aç"><svg><use href="#i-external"/></svg></button>
+          </div>
+          <div class="code" id="code"><div class="code-placeholder"><svg><use href="#i-filecode"/></svg><span>Soldan bir dosya seç</span></div></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ======================== HISTORY ======================== -->
+    <section class="view" id="view-history">
+      <div class="page-head">
+        <div><h2>Geçmiş</h2><p class="muted">Son çıkarılan projeler</p></div>
+      </div>
+      <div class="history" id="history"></div>
+    </section>
+
+    <!-- ======================== SETTINGS ======================== -->
+    <section class="view" id="view-settings">
+      <div class="page-head"><div><h2>Ayarlar</h2><p class="muted">Varsayılanlar her yeni JAR için kullanılır</p></div></div>
+      <div class="settings" id="settings"></div>
+    </section>
+  </main>
+</div>
+
+<div class="drag-overlay" id="dragOverlay"><div class="drag-card glass"><svg><use href="#i-upload"/></svg><b>Bırak, gerisini ben hallederim</b></div></div>
+<div class="player glass" id="player" hidden>
+  <div class="pl-art" id="plArt"><svg><use href="#i-music"/></svg></div>
+  <div class="pl-main">
+    <div class="pl-title" id="plTitle">—</div>
+    <div class="pl-artist" id="plArtist"></div>
+    <div class="pl-bar"><i id="plProgress"></i></div>
+    <div class="pl-time"><span id="plPos">0:00</span><canvas id="plViz" width="120" height="22"></canvas><span id="plDur">0:00</span></div>
+  </div>
+  <div class="pl-ctrl">
+    <button class="icon-btn" id="plPrev" title="Önceki"><svg><use href="#i-prev"/></svg></button>
+    <button class="pl-play" id="plPlay" title="Oynat / durdur"><svg id="plPlayIcon"><use href="#i-play"/></svg></button>
+    <button class="icon-btn" id="plNext" title="Sonraki"><svg><use href="#i-next"/></svg></button>
+  </div>
+  <button class="icon-btn pl-close" id="plClose" title="Oynatıcıyı gizle"><svg><use href="#i-x"/></svg></button>
+</div>
+
+<div class="theme-pop glass" id="themePop" hidden>
+  <div class="panel-title"><svg><use href="#i-palette"/></svg>Renk ve efektler</div>
+  <div class="swatches" id="swatches"></div>
+  <label class="custom-color"><span>Özel renk</span><input type="color" id="customColor" value="#9aa0aa"></label>
+  <div class="opt"><div class="opt-text"><b>Müziğe göre renk</b><span>Kapak fotoğrafı ve şarkının tonuna göre değişir</span></div><label class="switch"><input type="checkbox" id="thMusic"><i></i></label></div>
+  <div class="opt"><div class="opt-text"><b>Ritim efekti</b><span>Arka plan vuruşlarla nabız gibi atar</span></div><label class="switch"><input type="checkbox" id="thBeat"><i></i></label></div>
+  <div class="opt"><div class="opt-text"><b>Şimşek fırtınası</b><span>Arkada dönen şimşekler, sese göre çakar</span></div><label class="switch"><input type="checkbox" id="thStorm"><i></i></label></div>
+  <div class="opt"><div class="opt-text"><b>Şarkı sözleri</b><span>Kenarlarda senkron akar (lrclib.net)</span></div><label class="switch"><input type="checkbox" id="thLyrics"><i></i></label></div>
+  <div class="opt"><div class="opt-text"><b>Oynatıcı</b><span>Sol altta çalan şarkı</span></div><label class="switch"><input type="checkbox" id="thPlayer"><i></i></label></div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="highlight.js"></script>
+<script src="app.js"></script>
+<script src="media.js"></script>
+<script src="effects.js"></script>
+</body>
+</html>

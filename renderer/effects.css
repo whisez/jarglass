@@ -1,0 +1,19 @@
+/* ============================================================================================
+   JarGlass — arka plan efekt katmanı (şimşek + kar). .bg içinde, aurora'ların üstünde,
+   grain dokusunun altında; tıklamaları engellemez.
+   ============================================================================================ */
+.fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;            /* aurora (varsayılan) üstünde, .grain altında kalsın */
+  mix-blend-mode: screen; /* karanlık arka planda ışık gibi otursun */
+}
+.bg .grain { z-index: 3; position: relative; }
+
+/* Efektler kapalıyken (animasyon/arka plan hareketi kapalı) canvas da gizlensin */
+html[data-anim="off"] .fx-canvas,
+html[data-bgmotion="off"] .fx-canvas { opacity: 0; }
+.fx-canvas { transition: opacity .4s ease; }
