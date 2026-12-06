@@ -1,6 +1,15 @@
 # JarGlass
 
 JAR / Minecraft modlarından kaynak kodu çıkaran, gri glassmorphism arayüzlü Windows uygulaması.
+Kendi JAR'ını çok katmanlı bir bytecode koruma hattından geçirme özelliği de dahildir.
+
+## Ekran görüntüleri
+
+| | |
+|---|---|
+| ![Ana ekran](docs/screenshots/ui-1-home.png) | ![Ayarlar](docs/screenshots/ui-3-settings.png) |
+| ![JAR Koruma](docs/screenshots/protect-view.png) | ![Koruma ilerlemesi](docs/screenshots/protect-done.png) |
+| ![Geçmiş](docs/screenshots/ui-4-history.png) | |
 
 ## Ne yapar
 
