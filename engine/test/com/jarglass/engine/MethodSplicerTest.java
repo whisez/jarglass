@@ -308,11 +308,10 @@ class MethodSplicerTest {
     }
 
     @Test
-    void methodDeclarationWrappedAcrossMultipleLines_isAKnownLimitation() {
-        // Documents current behaviour rather than asserting something untrue: this parser is explicitly a
-        // one-line-per-declaration lexer (see the class Javadoc) because that always matches Vineflower/CFR
-        // output in practice. A hand-wrapped declaration — never produced by either decompiler — is not
-        // recognised as a method at all. That is a real, stated limitation, not a silent bug.
+    void fallbackLexer_doesNotRecogniseWrappedDeclarations() {
+        // The line-based lexer is only the FALLBACK now (for text that isn't parseable Java). It assumes one
+        // declaration per line, as Vineflower/CFR emit. This pins that the fallback alone still can't see a
+        // wrapped declaration — the AST path (tested below) is what handles it.
         String src = """
                 package p;
                 public class Foo {
@@ -323,7 +322,189 @@ class MethodSplicerTest {
                 }
                 """;
         var methods = MethodSplicer.methods(java.util.Arrays.asList(src.split("\n", -1)));
-        assertEquals(0, methods.size(), "a declaration split across lines is not recognised — known limitation, see comment above");
+        assertEquals(0, methods.size(), "the fallback lexer does not recognise a wrapped declaration");
+    }
+
+    // ------------------------------------------------------------------ AST path (primary)
+
+    @Test
+    void wrappedMultiLineDeclaration_isRecoveredThroughTheAstPath() {
+        String base = """
+                package p;
+                public class Foo {
+                    public java.util.Map<String, java.util.List<Integer>> build(
+                            String key,
+                            int... values) {
+                %s                    }
+                }
+                """.formatted(FAIL_COMMENT);
+        String donor = """
+                package p;
+                public class Foo {
+                    public java.util.Map<String, java.util.List<Integer>> build(String key, int... values) {
+                        return java.util.Map.of(key, java.util.List.of(values.length));
+                    }
+                }
+                """;
+        MethodSplicer.Result r = MethodSplicer.splice(base, donor, "test");
+        assertTrue(r.usedAst, "both sides are valid Java, so the AST path must be the one used");
+        assertEquals(1, r.replaced, "a declaration wrapped over three lines must still be matched and repaired");
+        assertTrue(r.text.contains("java.util.Map.of(key, java.util.List.of(values.length))"));
+        assertEquals(0, r.remainingFailures);
+        assertNotNull(AstMethodSplicer.parse(r.text), "the repaired file must still be valid Java");
+    }
+
+    @Test
+    void astPath_qualifiesRealReferencesButNeverTouchesStringLiterals() {
+        // The old text-based qualify() would also rewrite "Util" inside a string literal — the AST path edits only
+        // real type / scope references.
+        String base = """
+                package p;
+                import com.herpackage.Util;
+                public class Foo {
+                    public String foo() {
+                %s                    }
+                }
+                """.formatted(FAIL_COMMENT);
+        String donor = """
+                package p;
+                import com.otherpackage.Util;
+                public class Foo {
+                    public String foo() {
+                        // calls Util below
+                        return "use Util here: " + Util.compute();
+                    }
+                }
+                """;
+        MethodSplicer.Result r = MethodSplicer.splice(base, donor, "test");
+        assertTrue(r.usedAst);
+        assertEquals(1, r.replaced);
+        assertTrue(r.text.contains("com.otherpackage.Util.compute()"), "the real scope reference must be qualified");
+        assertTrue(r.text.contains("\"use Util here: \""), "the string literal must be left exactly as it was");
+        assertTrue(r.text.contains("// calls Util below"), "a comment mentioning the name must be left exactly as it was");
+    }
+
+    @Test
+    void textFallbackPath_stillCorruptsStringLiterals_whichIsWhyItIsOnlyAFallback() {
+        // Evidence, not aspiration: the same input through the old regex-based path rewrites the word inside the
+        // string literal. That defect is the reason the AST path is primary; the lexer only runs for donor text
+        // that isn't Java at all (where an AST simply cannot be built).
+        String base = """
+                package p;
+                import com.herpackage.Util;
+                public class Foo {
+                    public String foo() {
+                %s                    }
+                }
+                """.formatted(FAIL_COMMENT);
+        String donor = """
+                package p;
+                import com.otherpackage.Util;
+                public class Foo {
+                    public String foo() {
+                        return "use Util here: " + Util.compute();
+                    }
+                }
+                """;
+        MethodSplicer.Result text = MethodSplicer.spliceText(base, donor, "test");
+        assertTrue(text.text.contains("\"use com.otherpackage.Util here: \""),
+                "documents the old path's defect: it qualifies inside string literals");
+        MethodSplicer.Result ast = MethodSplicer.splice(base, donor, "test");
+        assertTrue(ast.text.contains("\"use Util here: \""), "the primary (AST) path does not");
+    }
+
+    @Test
+    void astPath_leavesEverythingOutsideTheRepairedMethodByteForByteIdentical() {
+        String untouched = """
+                    public int   weird ( int a ,int b )   {   return a+b ;   }   // odd spacing kept
+                """;
+        String base = """
+                package p;
+                public class Foo {
+                %s    public int foo() {
+                %s    }
+                }
+                """.formatted(untouched, FAIL_COMMENT);
+        String donor = """
+                package p;
+                public class Foo {
+                    public int weird(int a, int b) { return 0; }
+                    public int foo() {
+                        return 7;
+                    }
+                }
+                """;
+        MethodSplicer.Result r = MethodSplicer.splice(base, donor, "test");
+        assertTrue(r.usedAst);
+        assertEquals(1, r.replaced);
+        assertTrue(r.text.contains(untouched.stripTrailing()), "a member that wasn't failing must keep its exact original text");
+        assertTrue(r.text.contains("return 7;"));
+    }
+
+    @Test
+    void unparseableDonor_fallsBackToTheLexerPath() {
+        // Procyon's unstructured fallback ("goto") is not Java — a real parser must reject it, and recovery must
+        // then go through the line-based lexer rather than give up.
+        String base = """
+                package p;
+                public class Foo {
+                    public int foo() {
+                %s    }
+                }
+                """.formatted(FAIL_COMMENT);
+        String donor = """
+                package p;
+                public class Foo {
+                    public int bar() {
+                        goto lbl;
+                    }
+                    public int foo() {
+                        return 5;
+                    }
+                }
+                """;
+        assertNull(AstMethodSplicer.parse(donor), "precondition: this donor is not parseable Java");
+        MethodSplicer.Result r = MethodSplicer.splice(base, donor, "test");
+        assertFalse(r.usedAst, "the AST path cannot apply here; the lexer fallback must have been used");
+        assertEquals(1, r.replaced, "the fallback must still recover foo() from the otherwise-unparseable donor");
+        assertTrue(r.text.contains("return 5;"));
+    }
+
+    @Test
+    void astPath_ignoresMethodsOfAnonymousAndLocalClasses() {
+        // Only members of named (top-level / member) types are matched: an anonymous class's run() inside foo()
+        // must never be mistaken for, or swapped with, a top-level method of the same name.
+        String base = """
+                package p;
+                public class Foo {
+                    public Runnable foo() {
+                %s                    }
+                    public void run() {
+                        System.out.println("outer run");
+                    }
+                }
+                """.formatted(FAIL_COMMENT);
+        String donor = """
+                package p;
+                public class Foo {
+                    public Runnable foo() {
+                        return new Runnable() {
+                            public void run() {
+                                System.out.println("anon run");
+                            }
+                        };
+                    }
+                    public void run() {
+                        System.out.println("donor outer run");
+                    }
+                }
+                """;
+        MethodSplicer.Result r = MethodSplicer.splice(base, donor, "test");
+        assertTrue(r.usedAst);
+        assertEquals(1, r.replaced, "only foo() was failing");
+        assertTrue(r.text.contains("anon run"), "foo() must be replaced with the donor's whole foo() body, anonymous class included");
+        assertTrue(r.text.contains("\"outer run\""), "the base's own, working outer run() must be untouched");
+        assertFalse(r.text.contains("donor outer run"), "the donor's outer run() must not have been pulled in");
     }
 
     @Test

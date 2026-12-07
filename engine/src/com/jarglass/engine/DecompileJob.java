@@ -56,6 +56,7 @@ public final class DecompileJob {
         final List<String> wholeClass = new ArrayList<>();
         final List<String> stillFailing = new ArrayList<>();
         int legacyMethods, cfrMethods, procyonMethods, jdMethods;
+        int astPathMethods, lexerPathMethods; // provenance: which MethodSplicer path located/applied each repair
         final List<String> missing = new ArrayList<>();
         int classes;
         int topLevel;
@@ -1014,6 +1015,7 @@ public final class DecompileJob {
                 // failing, reported honestly) for the next donor in the chain to try instead
                 if (!result.equals(base) && SourceValidationEngine.parsesCleanly(result) && writeSource(u, name, result)) {
                     u.legacyMethods += MethodSplicer.countVfFailures(base) - MethodSplicer.countVfFailures(result);
+                    if (result == r.text) trackPath(u, r);
                     repaired.add(name);
                     if (MethodSplicer.countVfFailures(result) == 0) failing.remove(name);
                     else failing.put(name, result);
@@ -1043,6 +1045,7 @@ public final class DecompileJob {
                 MethodSplicer.Result r = MethodSplicer.splice(base, d, "CFR");
                 if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                     u.cfrMethods += r.replaced;
+                    trackPath(u, r);
                     repaired.add(name);
                     if (r.remainingFailures == 0) failing.remove(name);
                     else failing.put(name, r.text);
@@ -1070,6 +1073,7 @@ public final class DecompileJob {
                 MethodSplicer.Result r = MethodSplicer.splice(base, d, "Procyon");
                 if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                     u.procyonMethods += r.replaced;
+                    trackPath(u, r);
                     repaired.add(name);
                     if (r.remainingFailures == 0) failing.remove(name);
                     else failing.put(name, r.text);
@@ -1092,6 +1096,7 @@ public final class DecompileJob {
                         MethodSplicer.Result r = MethodSplicer.splice(base, d, "CFR (try/catch tablosu kaldırılarak — catch blokları eksik olabilir)");
                         if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                             u.cfrMethods += r.replaced;
+                            trackPath(u, r);
                             repaired.add(name);
                             if (r.remainingFailures == 0) failing.remove(name);
                             else failing.put(name, r.text);
@@ -1113,6 +1118,7 @@ public final class DecompileJob {
                     MethodSplicer.Result r = MethodSplicer.splice(base, d, "JD-Core");
                     if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                         u.jdMethods += r.replaced;
+                        trackPath(u, r);
                         repaired.add(name);
                         if (r.remainingFailures == 0) failing.remove(name);
                         else failing.put(name, r.text);
@@ -1136,6 +1142,13 @@ public final class DecompileJob {
             int left = failing.values().stream().mapToInt(MethodSplicer::countVfFailures).sum();
             Out.warn(u.label + ": " + left + " metot hiçbir decompiler ile çözülemedi (bytecode yorum olarak eklendi)");
         }
+    }
+
+    /** Records which MethodSplicer path (JavaParser AST, or the line-based lexer fallback) applied a repair. */
+    private static void trackPath(Unit u, MethodSplicer.Result r) {
+        if (r.replaced <= 0) return;
+        if (r.usedAst) u.astPathMethods += r.replaced;
+        else u.lexerPathMethods += r.replaced;
     }
 
     /** Copies the given classes (and their nested classes) out of {@code jar} with every exception table removed. */
@@ -1469,6 +1482,11 @@ public final class DecompileJob {
         row(r, "Sınıf kurtarma", (totalExpected - totalMissing) + " / " + totalExpected + " (eksik: " + totalMissing + ")");
         row(r, "Metot kurtarma (donor ile onarılan)", totalFixed + " / " + (totalFixed + totalRemaining) + " (çözülemeyen: " + totalRemaining + ")");
         row(r, "Sözdizimi geçerli dosya", (totalClasses - totalInvalid) + " / " + totalClasses);
+        int astRepairs = units.stream().mapToInt(u -> u.astPathMethods).sum();
+        int lexerRepairs = units.stream().mapToInt(u -> u.lexerPathMethods).sum();
+        if (astRepairs + lexerRepairs > 0)
+            row(r, "Onarım yolu", astRepairs + " metot AST (JavaParser) ile, " + lexerRepairs
+                    + " metot satır-tabanlı yedek yol ile (donor çıktısı geçerli Java olmadığında)");
         if (totalDup > 0) row(r, "Şüpheli yinelenen metot imzası", String.valueOf(totalDup) + " — splice/derleyici hatasına işaret edebilir, elle kontrol edin");
 
         for (SourceValidationEngine.UnitReport ur : reports) {

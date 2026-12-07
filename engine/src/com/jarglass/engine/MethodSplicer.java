@@ -6,8 +6,12 @@ import java.util.regex.Pattern;
 
 /**
  * Replaces methods that failed to decompile in a "base" source file with the same methods taken
- * from a "donor" decompiler's output for the same class. Works on the textual output of
- * Vineflower and CFR (both emit one declaration per line, braces on the declaration line).
+ * from a "donor" decompiler's output for the same class.
+ * <p>Two paths (see {@link #splice}): an AST path ({@link AstMethodSplicer}, JavaParser) used whenever both
+ * texts are parseable Java, and the line-based lexer below as the fallback for donor/base text that is not
+ * Java at all (unstructured goto output, digit-named locals, {@code <unrepresentable>} placeholders). The
+ * lexer assumes one declaration per line with the brace on that line — true of Vineflower/CFR output, and
+ * the reason a hand-wrapped declaration is only handled by the AST path.
  */
 public final class MethodSplicer {
     private MethodSplicer() {}
@@ -44,11 +48,21 @@ public final class MethodSplicer {
         public String text;
         public int replaced;
         public int remainingFailures;
+        /** true when the repair was located and applied through the JavaParser AST path ({@link AstMethodSplicer}),
+         *  false when the line-based lexer fallback below had to be used (one side was not parseable Java). */
+        public boolean usedAst;
     }
 
     public static boolean hardFailed(String text) {
         for (String m : HARD_FAIL) if (text.contains(m)) return true;
         return false;
+    }
+
+    /** Whether a method's text (its comment/annotation lines plus declaration and body) is a failed decompilation. */
+    static boolean failedBody(String body) {
+        // CFR's unstructured fallback ("** GOTO lbl12", "** continue;") is not Java either
+        return hardFailed(body) || body.contains("** GOTO") || body.contains("** continue") || body.contains("** break")
+                || GOTO_STMT.matcher(body).find() || PURE_DIGIT_DECL.matcher(body).find();
     }
 
     public static int countVfFailures(String text) {
@@ -62,8 +76,27 @@ public final class MethodSplicer {
         return c;
     }
 
-    /** @param tag short label written in a comment above every transplanted method */
+    /**
+     * Repairs every failed method of {@code base} from {@code donor}.
+     * <p>Primary path: {@link AstMethodSplicer} — both texts are parsed with JavaParser, methods are identified
+     * and bounded by the AST (owner type chain + name + normalised parameter types), so multi-line declarations,
+     * generics, and method-like text inside strings/comments are handled exactly. Fallback: the line-based lexer
+     * ({@link #spliceText}), used only when one side is not parseable Java at all — which is precisely the case
+     * for the hardest donor output (Procyon/CFR unstructured "goto" fallbacks, digit-named locals, Vineflower's
+     * {@code <unrepresentable>} placeholder) that a real Java parser rejects by definition.
+     *
+     * @param tag short label written in a comment above every transplanted method
+     */
     public static Result splice(String base, String donor, String tag) {
+        if (donor != null && !donor.isEmpty()) {
+            Result ast = AstMethodSplicer.trySplice(base, donor, tag);
+            if (ast != null && ast.replaced > 0) return ast;
+        }
+        return spliceText(base, donor, tag);
+    }
+
+    /** The line-based lexer path — see {@link #splice}. Package-private so tests can exercise it directly. */
+    static Result spliceText(String base, String donor, String tag) {
         Result r = new Result();
         r.text = base;
         if (donor == null || donor.isEmpty()) {
@@ -249,7 +282,7 @@ public final class MethodSplicer {
         return line;
     }
 
-    private static List<String> mergeImports(List<String> base, List<String> donor, String usedText) {
+    static List<String> mergeImports(List<String> base, List<String> donor, String usedText) {
         Map<String, String> baseSimple = new HashMap<>(); // simple -> fqn
         Set<String> baseImports = new HashSet<>();
         int lastImport = -1, pkgLine = -1;
@@ -359,9 +392,7 @@ public final class MethodSplicer {
             m.commentStart = cs;
             StringBuilder body = new StringBuilder();
             for (int k = cs; k <= end; k++) body.append(lines.get(k)).append('\n');
-            // CFR's unstructured fallback ("** GOTO lbl12", "** continue;") is not Java either
-            m.failed = hardFailed(body.toString()) || body.indexOf("** GOTO") >= 0 || body.indexOf("** continue") >= 0 || body.indexOf("** break") >= 0
-                    || GOTO_STMT.matcher(body).find() || PURE_DIGIT_DECL.matcher(body).find();
+            m.failed = failedBody(body.toString());
             out.add(m);
         }
         return out;
