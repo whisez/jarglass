@@ -38,7 +38,7 @@ function findJava() {
 function heapArg(cmd) {
   const totalGb = os.totalmem() / 1024 ** 3;
   const freeGb = os.freemem() / 1024 ** 3;
-  if (cmd === 'analyze' || cmd === 'versions' || cmd === 'inventory') {
+  if (cmd === 'analyze' || cmd === 'versions' || cmd === 'inventory' || cmd === 'bytecode') {
     const gb = Math.max(1, Math.min(3, Math.floor(Math.max(freeGb * 0.75, 2))));
     return `-Xmx${gb}g`;
   }
@@ -284,6 +284,17 @@ ipcMain.handle('engine:inventory', async (_e, file) => {
     else if (ev.type === 'error') error = ev.msg;
   });
   if (!result && !error) error = 'JAR envanteri çıkarılamadı (Java 17+ gerekli olabilir)';
+  return { result, error };
+});
+
+ipcMain.handle('engine:bytecode', async (_e, file, className) => {
+  let result = null;
+  let error = null;
+  await runEngine(['bytecode', file, className], (ev) => {
+    if (ev.type === 'bytecode') result = ev;
+    else if (ev.type === 'error') error = ev.msg;
+  });
+  if (!result && !error) error = 'Bytecode okunamadı (Java 17+ gerekli olabilir)';
   return { result, error };
 });
 

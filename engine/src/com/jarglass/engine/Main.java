@@ -41,6 +41,25 @@ public final class Main {
                     JarInventory.Report r = JarInventory.build(jar);
                     Out.emitObject("inventory", r);
                 }
+                case "bytecode" -> {
+                    Path p = Paths.get(args[1]).toAbsolutePath();
+                    String className = args[2]; // internal name, '/'-separated, no ".class"
+                    JarContents jar = JarContents.read(p);
+                    byte[] bytes = jar.entries.get(className + ".class");
+                    if (bytes == null) {
+                        for (Map.Entry<String, byte[]> e : jar.entries.entrySet()) {
+                            if (!JarContents.isNestedJar(e.getKey())) continue;
+                            try {
+                                JarContents nested = JarContents.read(e.getKey(), e.getValue());
+                                byte[] nb = nested.entries.get(className + ".class");
+                                if (nb != null) { bytes = nb; break; }
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                    if (bytes == null) throw new IllegalArgumentException("Sınıf bulunamadı: " + className);
+                    BytecodeInspector.Report r = BytecodeInspector.inspect(bytes);
+                    Out.emitObject("bytecode", r);
+                }
                 case "scan" -> {
                     long t0 = System.currentTimeMillis();
                     Path p = Paths.get(args[1]).toAbsolutePath();

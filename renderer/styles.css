@@ -320,6 +320,7 @@ h2 { font-size: 22px; }
 .inv-table th { position: sticky; top: 0; background: var(--bg); text-align: left; padding: 8px 14px; color: var(--text-3); font-weight: 500; border-bottom: 1px solid var(--line); z-index: 1; }
 .inv-table td { padding: 6px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .inv-table tr:hover td { background: var(--glass); }
+.inv-table tr.inv-row { cursor: pointer; }
 .inv-table td.nm { overflow: hidden; text-overflow: ellipsis; max-width: 1px; width: 40%; }
 .inv-table td.num { text-align: right; color: var(--text-2); }
 .inv-section { padding: 14px 16px; }
@@ -387,6 +388,22 @@ h2 { font-size: 22px; }
 /* ---------------------------------------------------------------- overlays */
 .drag-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(12, 13, 15, .45); backdrop-filter: blur(6px); opacity: 0; pointer-events: none; transition: opacity .18s; }
 .drag-overlay.show { opacity: 1; }
+
+/* ---------------------------------------------------------------- bytecode modal */
+.bc-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(8, 9, 10, .55); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; transition: opacity .15s; }
+.bc-overlay.show { opacity: 1; pointer-events: auto; }
+.bc-modal { width: min(1100px, 92vw); height: min(760px, 88vh); display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.bc-head { display: flex; align-items: center; gap: 10px; padding: 14px 10px 14px 18px; border-bottom: 1px solid var(--line); }
+.bc-title { flex: 1; font-weight: 600; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px 1fr; }
+.bc-members { overflow: auto; border-right: 1px solid var(--line); padding: 8px; font-size: 12.5px; }
+.bc-members h5 { margin: 10px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-3); }
+.bc-member { display: flex; gap: 6px; align-items: baseline; padding: 5px 8px; border-radius: 7px; cursor: pointer; color: var(--text-2); }
+.bc-member:hover { background: var(--glass); color: var(--text); }
+.bc-member.sel { background: var(--glass-3); color: var(--text); }
+.bc-member .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-member .ds { color: var(--text-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.bc-listing { overflow: auto; padding: 14px 18px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre; color: var(--text-2); }
 .drag-card { padding: 34px 46px; display: flex; flex-direction: column; align-items: center; gap: 12px; font-size: 17px; border-radius: 26px; }
 .drag-card svg { width: 44px; height: 44px; }
 .toasts { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }

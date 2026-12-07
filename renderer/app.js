@@ -306,6 +306,7 @@ const state = {
   versions: null,
   lastResults: [],
   inventory: null,    // JarInventory.Report of the last JAR opened via "JAR Analizi"
+  bytecode: null,     // BytecodeInspector.Report of the class currently open in the bytecode modal
 };
 
 const LOADERS = {
@@ -1702,6 +1703,66 @@ function renderOptionsDefaults(host) {
 function bindInventory() {
   $('#invPick').addEventListener('click', pickInventoryJar);
   $('#invSearch').addEventListener('input', renderInventoryTable);
+  $('#invTableWrap').addEventListener('click', (e) => {
+    const row = e.target.closest('.inv-row');
+    if (row) openBytecode(row.dataset.cls);
+  });
+  $('#bcClose').addEventListener('click', closeBytecode);
+  $('#bcOverlay').addEventListener('click', (e) => { if (e.target.id === 'bcOverlay') closeBytecode(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#bcOverlay').classList.contains('show')) closeBytecode(); });
+}
+
+async function openBytecode(className) {
+  const overlay = $('#bcOverlay');
+  overlay.classList.add('show');
+  $('#bcTitle').textContent = className.replace(/\//g, '.');
+  $('#bcBody').innerHTML = `<div class="inv-section muted" style="grid-column:1/-1">Okunuyor…</div>`;
+  const { result, error } = await jg.bytecode(state.inventory.file, className);
+  if (error || !result) {
+    $('#bcBody').innerHTML = `<div class="inv-section muted" style="grid-column:1/-1">${esc(error || 'Bytecode okunamadı')}</div>`;
+    return;
+  }
+  state.bytecode = result;
+  renderBytecodeModal(null);
+}
+
+function closeBytecode() {
+  $('#bcOverlay').classList.remove('show');
+}
+
+function renderBytecodeModal(selected) {
+  const d = state.bytecode;
+  $('#bcTitle').textContent = `${d.name.replace(/\//g, '.')}  —  ${d.access}${d.superName && d.superName !== 'java/lang/Object' ? ' extends ' + d.superName.replace(/\//g, '.') : ''}`;
+  const fieldRows = d.fields.map((f) =>
+    `<div class="bc-member" data-kind="field" data-i="${d.fields.indexOf(f)}"><span class="nm">${esc(f.name)}</span><span class="ds">: ${esc(f.desc)}</span></div>`).join('');
+  const methodRows = d.methods.map((m, i) =>
+    `<div class="bc-member ${selected && selected.kind === 'method' && selected.i === i ? 'sel' : ''}" data-kind="method" data-i="${i}"><span class="nm">${esc(m.name)}</span><span class="ds">${esc(m.desc)}</span></div>`).join('');
+  $('#bcBody').innerHTML = `
+    <div class="bc-members">
+      <h5>Alanlar (${d.fields.length})</h5>${fieldRows || '<div class="muted" style="padding:4px 8px">yok</div>'}
+      <h5>Metotlar (${d.methods.length})</h5>${methodRows || '<div class="muted" style="padding:4px 8px">yok</div>'}
+      ${d.bootstrapMethods.length ? `<h5>invokedynamic bootstrap (${d.bootstrapMethods.length})</h5>${
+        d.bootstrapMethods.map((b) => `<div class="bc-member" style="cursor:default"><span class="nm">${esc(b.name)}</span><span class="ds">${esc(b.owner.replace(/\//g, '.'))}</span></div>`).join('')
+      }` : ''}
+    </div>
+    <pre class="bc-listing">${esc(selected ? bytecodeMemberListing(selected) : d.fullListing)}</pre>`;
+  $$('.bc-member[data-kind]', $('#bcBody')).forEach((el) => el.addEventListener('click', () => {
+    renderBytecodeModal({ kind: el.dataset.kind, i: Number(el.dataset.i) });
+  }));
+}
+
+function bytecodeMemberListing(sel) {
+  const d = state.bytecode;
+  if (sel.kind === 'method') {
+    const m = d.methods[sel.i];
+    const extra = [];
+    if (m.locals.length) extra.push('Yerel değişkenler: ' + m.locals.map((l) => `${l.name}:${l.desc}`).join(', '));
+    if (m.tryCatches.length) extra.push(`${m.tryCatches.length} try/catch bloğu (${m.tryCatches.filter((t) => !t.type).length} finally)`);
+    if (!m.hasDebugInfo) extra.push('(hata ayıklama bilgisi yok — sınıf debug bilgisiyle derlenmemiş/kaldırılmış)');
+    return (extra.length ? extra.join('\n') + '\n\n' : '') + m.listing;
+  }
+  const f = d.fields[sel.i];
+  return `${f.access} ${f.desc} ${f.name}${f.value != null ? ' = ' + f.value : ''}${f.signature ? '\nimza: ' + f.signature : ''}`;
 }
 
 async function pickInventoryJar() {
@@ -1833,8 +1894,8 @@ function renderInventoryTable() {
   const shown = classes.slice(0, MAX);
   $('#invTableWrap').innerHTML = `<table class="inv-table"><thead><tr>
       <th>Sınıf</th><th>Erişim</th><th>Üst sınıf</th><th class="num">Metot</th><th class="num">Alan</th><th class="num">Boyut</th>
-    </tr></thead><tbody>${shown.map((c) => `<tr>
-      <td class="nm mono" title="${esc(c.name.replace(/\//g, '.'))}">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</td>
+    </tr></thead><tbody>${shown.map((c) => `<tr class="inv-row" data-cls="${esc(c.name)}" title="Bytecode için tıkla">
+      <td class="nm mono">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</td>
       <td class="muted">${esc(c.access)}</td>
       <td class="muted mono">${c.superName ? esc(c.superName.replace(/\//g, '.')) : ''}</td>
       <td class="num">${c.methods}</td><td class="num">${c.fields}</td><td class="num">${fmtSize(c.size)}</td>
