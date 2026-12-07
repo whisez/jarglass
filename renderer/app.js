@@ -307,6 +307,7 @@ const state = {
   lastResults: [],
   inventory: null,    // JarInventory.Report of the last JAR opened via "JAR Analizi"
   bytecode: null,     // BytecodeInspector.Report of the class currently open in the bytecode modal
+  benchmark: null,    // BenchmarkLab.Report of the last "Benchmark" run
 };
 
 const LOADERS = {
@@ -325,6 +326,7 @@ const LOADERS = {
   bindHome();
   bindBrowser();
   bindInventory();
+  bindBenchmark();
   jg.onEvent(onEngineEvent);
   renderSettings();
   renderHistory();
@@ -353,6 +355,7 @@ function go(view) {
   if (view === 'settings') renderSettings(true);
   if (view === 'browser') $('#browserEmpty').classList.toggle('hidden', !!B.root), $('#browser').classList.toggle('hidden', !B.root);
   if (view === 'inventory') $('#invEmpty').classList.toggle('hidden', !!state.inventory), $('#invRoot').classList.toggle('hidden', !state.inventory);
+  if (view === 'benchmark') $('#benchEmpty').classList.toggle('hidden', !!state.benchmark), $('#benchRoot').classList.toggle('hidden', !state.benchmark);
 }
 
 // ======================================================================== toasts
@@ -1749,6 +1752,72 @@ function renderBytecodeModal(selected) {
   $$('.bc-member[data-kind]', $('#bcBody')).forEach((el) => el.addEventListener('click', () => {
     renderBytecodeModal({ kind: el.dataset.kind, i: Number(el.dataset.i) });
   }));
+}
+
+// ======================================================================== Benchmark Lab
+
+function bindBenchmark() {
+  $('#benchRun').addEventListener('click', runBenchmark);
+}
+
+async function runBenchmark() {
+  const btn = document.getElementById('benchRunAgain') || $('#benchRun');
+  btn.disabled = true;
+  const prevHtml = btn.innerHTML;
+  btn.innerHTML = `${icon('clock')}Çalışıyor…`;
+  try {
+    const { result, error } = await jg.benchmark();
+    if (error || !result) { toast(error || 'Benchmark çalıştırılamadı', 'err'); return; }
+    state.benchmark = result;
+    go('benchmark');
+    renderBenchmark();
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = prevHtml;
+  }
+}
+
+const BENCH_STATUS_BADGE = {
+  ok: '<span class="badge ok">ok</span>',
+  partial: '<span class="badge warn">kısmi</span>',
+  failed: '<span class="badge err">hatalı</span>',
+  missing: '<span class="badge err">yok</span>',
+};
+
+function renderBenchmark() {
+  const d = state.benchmark;
+  const engines = d.engineRuns.map((e) => e.engine);
+  $('#benchRoot').innerHTML = `
+    <div class="inv-summary glass">
+      <b>${fmtNum(d.fixtures.length)} fixture</b>
+      <span class="chip">${fmtNum(d.totalMs)} ms toplam</span>
+      <span class="grow"></span>
+      <button class="btn ghost" id="benchRunAgain">${icon('play')}Tekrar çalıştır</button>
+    </div>
+    <div class="bench-engines">
+      ${d.engineRuns.map((e) => `
+        <div class="bench-engine-card glass">
+          <div class="bec-name">${esc(e.engine)}</div>
+          <div class="bec-time">${fmtNum(e.elapsedMs)} ms</div>
+          <div class="bec-counts">
+            <span class="badge ok">${e.ok} ok</span>
+            ${e.partial ? `<span class="badge warn">${e.partial} kısmi</span>` : ''}
+            ${e.failed ? `<span class="badge err">${e.failed} hatalı</span>` : ''}
+            ${e.missing ? `<span class="badge err">${e.missing} yok</span>` : ''}
+          </div>
+        </div>`).join('')}
+    </div>
+    <div class="inv-table-wrap" style="flex:1">
+      <table class="inv-table">
+        <thead><tr><th>Java yapısı</th>${engines.map((e) => `<th>${esc(e)}</th>`).join('')}</tr></thead>
+        <tbody>${d.fixtures.map((f) => `<tr>
+          <td class="nm">${esc(f.label)}</td>
+          ${f.engines.map((r) => `<td title="${esc(r.problems.join('; '))}">${BENCH_STATUS_BADGE[r.status] || esc(r.status)}</td>`).join('')}
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>
+    <div class="inv-section muted">${esc(d.note)}</div>`;
+  $('#benchRunAgain').addEventListener('click', runBenchmark);
 }
 
 function bytecodeMemberListing(sel) {

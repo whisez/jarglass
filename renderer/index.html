@@ -73,6 +73,7 @@
       <button class="nav-btn active" data-view="home"><svg><use href="#i-jar"/></svg><span>Çıkar</span></button>
       <button class="nav-btn" data-view="browser"><svg><use href="#i-code"/></svg><span>Gezgin</span></button>
       <button class="nav-btn" data-view="inventory"><svg><use href="#i-layers"/></svg><span>JAR Analizi</span></button>
+      <button class="nav-btn" data-view="benchmark"><svg><use href="#i-cube"/></svg><span>Benchmark</span></button>
       <button class="nav-btn" data-view="history"><svg><use href="#i-history"/></svg><span>Geçmiş</span></button>
       <button class="nav-btn" data-view="settings"><svg><use href="#i-settings"/></svg><span>Ayarlar</span></button>
     </nav>
@@ -259,6 +260,19 @@
           </section>
         </div>
       </div>
+    </section>
+
+    <!-- ======================== BENCHMARK LAB ======================== -->
+    <section class="view" id="view-benchmark">
+      <div class="browser-empty glass" id="benchEmpty">
+        <svg><use href="#i-cube"/></svg>
+        <h2>Benchmark Lab</h2>
+        <p class="muted">Vineflower, CFR, Procyon ve JD-Core'u lambda, generics, record, enum+switch,
+          try-with-resources, inner/anonim sınıf ve sentetik bridge metot gibi gerçek Java yapıları içeren
+          sabit bir fixture setinde çalıştırıp gerçek sonuçları karşılaştırır. Hiçbir sayı icat edilmez.</p>
+        <button class="btn primary" id="benchRun"><svg><use href="#i-play"/></svg> Çalıştır</button>
+      </div>
+      <div class="bench-root hidden" id="benchRoot"></div>
     </section>
 
     <!-- ======================== HISTORY ======================== -->

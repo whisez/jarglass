@@ -328,6 +328,15 @@ h2 { font-size: 22px; }
 .inv-section ul { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
 .inv-section li { margin: 3px 0; }
 
+/* ---------------------------------------------------------------- benchmark lab */
+#view-benchmark { position: relative; }
+.bench-root { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.bench-engines { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.bench-engine-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.bec-name { font-weight: 600; font-size: 13px; }
+.bec-time { font-size: 12px; color: var(--text-3); }
+.bec-counts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+
 .code-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0; overflow: hidden; }
 .code-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); min-height: 50px; }
 #codeMeta { white-space: nowrap; margin: 0 6px 0 10px; }

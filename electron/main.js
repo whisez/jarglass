@@ -298,6 +298,17 @@ ipcMain.handle('engine:bytecode', async (_e, file, className) => {
   return { result, error };
 });
 
+ipcMain.handle('engine:benchmark', async () => {
+  let result = null;
+  let error = null;
+  await runEngine(['benchmark'], (ev) => {
+    if (ev.type === 'benchmark') result = ev;
+    else if (ev.type === 'error') error = ev.msg;
+  });
+  if (!result && !error) error = 'Benchmark çalıştırılamadı (Java 17+ gerekli olabilir)';
+  return { result, error };
+});
+
 ipcMain.handle('engine:scan', async (_e, file) => {
   let result = null;
   let error = null;

@@ -60,6 +60,10 @@ public final class Main {
                     BytecodeInspector.Report r = BytecodeInspector.inspect(bytes);
                     Out.emitObject("bytecode", r);
                 }
+                case "benchmark" -> {
+                    BenchmarkLab.Report r = BenchmarkLab.run();
+                    Out.emitObject("benchmark", r);
+                }
                 case "scan" -> {
                     long t0 = System.currentTimeMillis();
                     Path p = Paths.get(args[1]).toAbsolutePath();
