@@ -321,6 +321,7 @@ const LOADERS = {
   if (new URLSearchParams(location.search).get('win11') === '1') document.body.classList.add('acrylic');
   state.settings = await jg.getSettings();
   applyMotion(state.settings);
+  applyCompactNav(state.settings);
   bindNav();
   bindDrop();
   bindHome();
@@ -650,7 +651,12 @@ async function saveSettings(patch) {
   state.settings = { ...state.settings, ...patch };
   await jg.setSettings(state.settings);
   applyMotion(state.settings);
+  applyCompactNav(state.settings);
   renderSettings();
+}
+
+function applyCompactNav(s) {
+  document.body.classList.toggle('nav-compact', !!s.compactNav);
 }
 
 // ======================================================================== running
@@ -1636,6 +1642,7 @@ async function renderSettings(animate = false) {
         </div>
       </div>
       ${toggleRow('openBrowserOnDone', 'Bitince sonucu göster', 'İşlem bitince özet kartı ve gezgin kısayolu açılır')}
+      ${toggleRow('compactNav', 'Kompakt gezinme', 'Üst menüde sadece ikonlar görünür, metin etiketleri gizlenir')}
     </div>
     <div class="glass panel" id="setSystem"><div class="panel-title">${icon('coffee')}Sistem</div><div class="muted">Yükleniyor…</div></div>
     <div class="glass panel">

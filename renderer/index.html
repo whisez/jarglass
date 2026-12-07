@@ -110,6 +110,14 @@
           <div class="feature glass"><svg><use href="#i-merge"/></svg><div><b>Mixin uyumlu</b><span>Mixin hedefleri, access widener ve AT dosyaları da çevrilir</span></div></div>
           <div class="feature glass"><svg><use href="#i-layers"/></svg><div><b>İç içe JAR</b><span>Jar-in-Jar, JarJar ve multi-release sınıflar ayrı ayrı çıkarılır</span></div></div>
         </div>
+        <div class="identity-panel glass" id="identityPanel">
+          <canvas id="identityCanvas"></canvas>
+          <div class="identity-fallback" id="identityFallback"><svg><use href="#i-cube"/></svg></div>
+          <div class="identity-text">
+            <b>JarGlass motoru</b>
+            <span>Bytecode → doğrulanmış kaynak kod. Her sınıf gerçek bir yapı: alanlar, metotlar, bağlantılar.</span>
+          </div>
+        </div>
       </div>
 
       <!-- single -->
@@ -358,6 +366,7 @@
 
 <script src="highlight.js"></script>
 <script src="app.js"></script>
+<script type="module" src="identity3d.js"></script>
 <script src="media.js"></script>
 <script src="effects.js"></script>
 </body>

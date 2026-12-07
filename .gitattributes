@@ -1,0 +1,4 @@
+# Vendored/third-party files: keep their exact upstream bytes, no CRLF normalization.
+renderer/vendor/** -text
+engine/lib/*.jar binary
+engine/legacy/*.jar binary
