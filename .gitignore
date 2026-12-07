@@ -5,3 +5,9 @@ build/jre/
 *.log
 dist-build/
 .obf-backup/
+SESSION_SUMMARY.md
+JARGLASS_UPGRADE_PLAN.md
+.ag_buf.txt
+_build_done.txt
+_build_jarglass.bat
+_build.log

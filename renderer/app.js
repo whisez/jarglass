@@ -968,6 +968,7 @@ function renderDone() {
           ${ev.zip ? `<button class="btn" id="dZip">${icon('zip')}ZIP'i göster</button>` : ''}
           <button class="btn" id="dCode">${icon('external')}VS Code'da aç</button>
           <button class="btn" id="dReport">${icon('report')}Rapor</button>
+          <button class="btn" id="dQuality">${icon('bolt')}Kalite Raporu</button>
           ${!perfect || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
             ? `<button class="btn" id="dAiHelp">${icon('sparkle')}AI Yardımı</button>` : ''}
           ${ev.deobfPipeline || (ev.securityFindings && ev.securityFindings.length) ? `<button class="btn electric" id="dAudit">${icon('bolt')}Karşılaştırma & Güvenlik</button>` : ''}
@@ -988,6 +989,7 @@ function renderDone() {
   if (ev.zip) $('#dZip').addEventListener('click', () => jg.show(ev.zip));
   $('#dCode').addEventListener('click', async () => { if (!(await jg.vscode(ev.output))) toast('VS Code bulunamadı', 'err'); });
   $('#dReport').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'DECOMPILE_REPORT.md'); });
+  $('#dQuality').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'KALITE_RAPORU.md'); });
   if ($('#dAiHelp')) $('#dAiHelp').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'AI_YARDIM.md'); });
   if ($('#dAudit')) {
     $('#dAudit').addEventListener('click', () => {

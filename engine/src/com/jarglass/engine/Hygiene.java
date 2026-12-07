@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -360,8 +361,54 @@ final class Hygiene {
         return -1;
     }
 
+    private static final Pattern PKG_INFO_DECL = Pattern.compile(
+            "(?:public\\s+)?(?:abstract\\s+)?(?:interface|class)\\s+package-info\\b");
+    private static final Pattern PACKAGE_LINE = Pattern.compile("(?m)^package\\s+[\\w.$]+;");
+
+    /**
+     * {@code package-info.class} is a synthetic marker the JVM uses to hold package-level annotations; it is
+     * not a real type. Decompilers emit it literally as {@code interface package-info { }} (an illegal
+     * identifier — hyphens are not legal in a Java name) with its annotation left attached to the bogus type
+     * instead of the package statement. Rewritten here into the only form that is actually valid:
+     * {@code @Annotation\npackage foo.bar;}, no type declaration at all.
+     */
+    static String fixPackageInfo(String src) {
+        if (!src.contains("package-info")) return src;
+        Matcher decl = PKG_INFO_DECL.matcher(src);
+        if (!decl.find()) return src;
+        int typeStart = decl.start();
+        int braceOpen = src.indexOf('{', decl.end());
+        if (braceOpen < 0) return src;
+        int braceClose = matchBrace(src, braceOpen);
+        if (braceClose < 0) return src;
+        // walk the lines directly above the type backwards (bounded: array of fixed size, no re-scanning of src)
+        // collecting contiguous blank/annotation lines, so an annotation glued to the bogus type can be moved
+        String[] headLines = src.substring(0, typeStart).split("\n", -1);
+        int cut = headLines.length;
+        for (int i = headLines.length - 1; i >= 0; i--) {
+            String t = headLines[i].trim();
+            if (t.isEmpty() || t.startsWith("@")) { cut = i; continue; }
+            break;
+        }
+        StringBuilder annosB = new StringBuilder();
+        for (int i = cut; i < headLines.length; i++) {
+            String t = headLines[i].trim();
+            if (!t.isEmpty()) annosB.append(t).append('\n');
+        }
+        String annos = annosB.toString().trim();
+        String body = (String.join("\n", java.util.Arrays.asList(headLines).subList(0, cut)).trim()
+                + "\n" + src.substring(braceClose + 1)).trim();
+        Matcher pkg = PACKAGE_LINE.matcher(body);
+        if (!annos.isEmpty() && pkg.find()) body = body.substring(0, pkg.start()) + annos + "\n" + body.substring(pkg.start());
+        String result = body.replaceAll("\n{3,}", "\n\n").trim() + "\n";
+        // belt-and-suspenders: if this rewrite somehow produced something that still doesn't parse, keep the
+        // (also broken, but at least unchanged and reported) original rather than risk a worse result
+        return SourceValidationEngine.parsesCleanly(result) ? result : src;
+    }
+
     /** Source-level fixes for decompiler output quirks. */
     static String source(String src) {
+        src = fixPackageInfo(src);
         if (src.indexOf("interface ") >= 0 && src.indexOf("    static {") >= 0) src = fixInterfaceInitialiser(src);
         src = fixBareForEach(src);
         src = resugarConstructors(src);

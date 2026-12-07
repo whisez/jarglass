@@ -13,9 +13,11 @@ public final class MethodSplicer {
     private MethodSplicer() {}
 
     public static final String VF_FAIL = "$VF: Couldn't be decompiled";
+    /** Vineflower's placeholder for a synthetic parameter/field type it could not reconstruct — not valid Java on its own. */
+    private static final String UNREPRESENTABLE = "<unrepresentable>";
     private static final String[] HARD_FAIL = {VF_FAIL, "$VF: Unable to decompile", "This method has failed to decompile",
             "Exception decompiling", "Unable to fully structure code", "This method could not be decompiled",
-            "// Byte code:", "/* Error */", "// Internal error"};
+            "// Byte code:", "/* Error */", "// Internal error", UNREPRESENTABLE};
 
     private static final Set<String> NOT_NAMES = Set.of("if", "for", "while", "switch", "catch", "synchronized", "try",
             "return", "new", "else", "do", "throw", "case", "assert", "yield");
@@ -27,11 +29,15 @@ public final class MethodSplicer {
 
     static final class Method {
         String key;      // owner#name(types)
+        String ownerName;// owner#name, without the parameter list — used for the arity fallback below
+        int paramCount;
         int sig;         // declaration line index
         int end;         // closing brace line index
         int commentStart;// first line of the comment block directly above (== sig when none)
         String indent;
         boolean failed;
+        /** The declaration line itself names a type Vineflower could not reconstruct ("<unrepresentable>" placeholder) — not valid Java; the exact key will never match a donor's, so {@link #splice} also tries a same-name/same-arity fallback for it. */
+        boolean unrepresentableSig;
     }
 
     public static final class Result {
@@ -46,8 +52,13 @@ public final class MethodSplicer {
     }
 
     public static int countVfFailures(String text) {
+        int c = count(text, VF_FAIL) + count(text, UNREPRESENTABLE);
+        return c;
+    }
+
+    private static int count(String text, String needle) {
         int c = 0, i = 0;
-        while ((i = text.indexOf(VF_FAIL, i)) >= 0) { c++; i += VF_FAIL.length(); }
+        while ((i = text.indexOf(needle, i)) >= 0) { c++; i += needle.length(); }
         return c;
     }
 
@@ -66,15 +77,26 @@ public final class MethodSplicer {
         Map<String, List<Method>> dByKey = new HashMap<>();
         for (Method m : dm) dByKey.computeIfAbsent(m.key, k -> new ArrayList<>()).add(m);
         Map<String, Integer> seen = new HashMap<>();
+        Set<Method> usedByArity = new HashSet<>();
         // occurrence index per key in base order
         List<Object[]> plan = new ArrayList<>();
         for (Method m : bm) {
             int occ = seen.merge(m.key, 1, Integer::sum) - 1;
             if (!m.failed) continue;
             List<Method> cands = dByKey.get(m.key);
-            if (cands == null || occ >= cands.size()) continue;
-            Method dmatch = cands.get(occ);
-            if (dmatch.failed) continue;
+            Method dmatch = (cands != null && occ < cands.size()) ? cands.get(occ) : null;
+            if (dmatch != null && dmatch.failed) dmatch = null;
+            // the base declaration names a type Vineflower could not reconstruct ("<unrepresentable>"): its key
+            // can never match a donor's exact key, since the donor names the type correctly. Fall back to the
+            // same owner + method name + parameter count, picking a donor method not already used this way.
+            if (dmatch == null && m.unrepresentableSig) {
+                for (Method cand : dm) {
+                    if (cand.failed || usedByArity.contains(cand)) continue;
+                    if (cand.ownerName.equals(m.ownerName) && cand.paramCount == m.paramCount) { dmatch = cand; break; }
+                }
+                if (dmatch != null) usedByArity.add(dmatch);
+            }
+            if (dmatch == null) continue;
             if (!plausible(b, m, d, dmatch)) continue; // the donor silently dropped code
             plan.add(new Object[]{m, dmatch});
         }
@@ -322,6 +344,9 @@ public final class MethodSplicer {
             Collections.reverse(st);
             for (Object[] o : st) owner.append(o[0]).append('.');
             m.key = owner + "#" + name + "(" + normParams(params) + ")";
+            m.ownerName = owner + "#" + name;
+            m.paramCount = countParams(params);
+            m.unrepresentableSig = t.contains(UNREPRESENTABLE);
             m.sig = i;
             m.end = end;
             m.indent = lines.get(i).substring(0, lines.get(i).indexOf(t.charAt(0)));
@@ -394,8 +419,13 @@ public final class MethodSplicer {
         return new int[]{state, dep, closed};
     }
 
-    static String normParams(String params) {
-        if (params == null || params.isBlank()) return "";
+    /** Number of parameters, independent of whether their types can be resolved to text (see {@link #normParams}, which can collapse an unrepresentable type to ""). */
+    static int countParams(String params) {
+        if (params == null || params.isBlank()) return 0;
+        return splitParams(params).size();
+    }
+
+    private static List<String> splitParams(String params) {
         List<String> parts = new ArrayList<>();
         int angle = 0, paren = 0;
         StringBuilder cur = new StringBuilder();
@@ -408,6 +438,12 @@ public final class MethodSplicer {
             cur.append(c);
         }
         parts.add(cur.toString());
+        return parts;
+    }
+
+    static String normParams(String params) {
+        if (params == null || params.isBlank()) return "";
+        List<String> parts = splitParams(params);
         StringBuilder out = new StringBuilder();
         for (String p : parts) {
             String x = p.replaceAll("@[\\w.$]+(\\([^)]*\\))?", "").replace("final ", "").trim();

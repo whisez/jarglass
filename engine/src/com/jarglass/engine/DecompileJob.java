@@ -164,6 +164,7 @@ public final class DecompileJob {
             writeBuildFiles(outRoot, analysis, mainJar, units);
             writeReport(outRoot, analysis, units, resCount, dur);
             writeAiHelpFile(outRoot, units);
+            writeQualityReport(outRoot, units);
 
             String zipPath = null;
             if (cfg.zip) {
@@ -890,7 +891,7 @@ public final class DecompileJob {
             if (rel.endsWith(".class")) rel = rel.substring(0, rel.length() - 6) + ".java";
             String key = qualifiedName != null ? qualifiedName : rel.replaceAll("\\.(java|kt)$", "");
             content = Hygiene.source(content);
-            if (content.contains(MethodSplicer.VF_FAIL)) {
+            if (MethodSplicer.hardFailed(content)) {
                 if (content.contains("org.vineflower.variablerenaming")) u.renamerBroken.add(key);
                 u.failingNames.add(key);
                 content = stripDumps(content);
@@ -998,7 +999,7 @@ public final class DecompileJob {
                 String d = donor.get(name + ".java");
                 if (d == null) continue;
                 if (missing.contains(name)) {
-                    if (MethodSplicer.countVfFailures(d) == 0 && writeSource(u, name, d)) {
+                    if (MethodSplicer.countVfFailures(d) == 0 && SourceValidationEngine.parsesCleanly(d) && writeSource(u, name, d)) {
                         missing.remove(name);
                         repaired.add(name);
                         u.wholeClass.add(name + " (Vineflower 1.10)");
@@ -1009,7 +1010,9 @@ public final class DecompileJob {
                 MethodSplicer.Result r = MethodSplicer.splice(base, d, "Vineflower 1.10");
                 String result = r.text;
                 if (r.replaced == 0 && MethodSplicer.countVfFailures(d) < MethodSplicer.countVfFailures(base)) result = d;
-                if (!result.equals(base) && writeSource(u, name, result)) {
+                // never swap in a "repair" that is itself not valid Java — leave the original (still marked
+                // failing, reported honestly) for the next donor in the chain to try instead
+                if (!result.equals(base) && SourceValidationEngine.parsesCleanly(result) && writeSource(u, name, result)) {
                     u.legacyMethods += MethodSplicer.countVfFailures(base) - MethodSplicer.countVfFailures(result);
                     repaired.add(name);
                     if (MethodSplicer.countVfFailures(result) == 0) failing.remove(name);
@@ -1032,13 +1035,13 @@ public final class DecompileJob {
                         missing.remove(name);
                         repaired.add(name);
                         u.wholeClass.add(name + " (CFR)");
-                        if (MethodSplicer.hardFailed(d)) u.stillFailing.add(name);
+                        if (MethodSplicer.hardFailed(d) || !SourceValidationEngine.parsesCleanly(d)) u.stillFailing.add(name);
                     }
                     continue;
                 }
                 String base = failing.get(name);
                 MethodSplicer.Result r = MethodSplicer.splice(base, d, "CFR");
-                if (r.replaced > 0 && writeSource(u, name, r.text)) {
+                if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                     u.cfrMethods += r.replaced;
                     repaired.add(name);
                     if (r.remainingFailures == 0) failing.remove(name);
@@ -1056,7 +1059,7 @@ public final class DecompileJob {
                 String d = donor.get(name + ".java");
                 if (d == null) continue;
                 if (missing.contains(name)) {
-                    if (!MethodSplicer.hardFailed(d) && writeSource(u, name, d)) {
+                    if (!MethodSplicer.hardFailed(d) && SourceValidationEngine.parsesCleanly(d) && writeSource(u, name, d)) {
                         missing.remove(name);
                         repaired.add(name);
                         u.wholeClass.add(name + " (Procyon)");
@@ -1065,7 +1068,7 @@ public final class DecompileJob {
                 }
                 String base = failing.get(name);
                 MethodSplicer.Result r = MethodSplicer.splice(base, d, "Procyon");
-                if (r.replaced > 0 && writeSource(u, name, r.text)) {
+                if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                     u.procyonMethods += r.replaced;
                     repaired.add(name);
                     if (r.remainingFailures == 0) failing.remove(name);
@@ -1087,7 +1090,7 @@ public final class DecompileJob {
                         if (d == null) continue;
                         String base = failing.get(name);
                         MethodSplicer.Result r = MethodSplicer.splice(base, d, "CFR (try/catch tablosu kaldırılarak — catch blokları eksik olabilir)");
-                        if (r.replaced > 0 && writeSource(u, name, r.text)) {
+                        if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                             u.cfrMethods += r.replaced;
                             repaired.add(name);
                             if (r.remainingFailures == 0) failing.remove(name);
@@ -1108,7 +1111,7 @@ public final class DecompileJob {
                     if (d == null) continue;
                     String base = failing.get(name);
                     MethodSplicer.Result r = MethodSplicer.splice(base, d, "JD-Core");
-                    if (r.replaced > 0 && writeSource(u, name, r.text)) {
+                    if (r.replaced > 0 && SourceValidationEngine.parsesCleanly(r.text) && writeSource(u, name, r.text)) {
                         u.jdMethods += r.replaced;
                         repaired.add(name);
                         if (r.remainingFailures == 0) failing.remove(name);
@@ -1424,6 +1427,78 @@ public final class DecompileJob {
         }
 
         Files.writeString(outRoot.resolve("AI_YARDIM.md"), r.toString(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Runs {@link SourceValidationEngine} over every saved source file and writes an explainable, per-class
+     * quality report. Read-only: validation never changes a single output file. Never reports a fake 100% —
+     * every ratio is computed from real counts gathered during this run.
+     */
+    private void writeQualityReport(Path outRoot, List<Unit> units) throws IOException {
+        List<SourceValidationEngine.UnitReport> reports = new ArrayList<>();
+        for (Unit u : units) {
+            if (u.saved.isEmpty()) continue;
+            int fixed = u.legacyMethods + u.cfrMethods + u.procyonMethods + u.jdMethods;
+            reports.add(SourceValidationEngine.validateUnit(u.label, u.saved, u.expected().size(), u.missing.size(), fixed));
+        }
+        if (reports.isEmpty()) return;
+
+        StringBuilder r = new StringBuilder();
+        r.append("# JarGlass Kalite Raporu\n\n");
+        r.append("Bu rapor gerçek bir Java ayrıştırıcısıyla (JavaParser) üretilen, açıklanabilir bir kalite ölçümüdür. ")
+                .append("Skor hiçbir zaman gerçek dışı %100 göstermez; her bileşen bu çalıştırmada ölçülen gerçek sayılardan hesaplanır.\n\n")
+                .append("**Not:** Bu doğrulama yalnızca kaynağın *sözdizimsel olarak geçerli Java* olduğunu kanıtlar. ")
+                .append("Derleme (classpath) kontrolü bu sürümde yapılmaz; dolayısıyla \"derlenebilir\" veya \"orijinaliyle davranışsal olarak eşdeğer\" iddiası yapılmaz.\n\n");
+
+        int totalExpected = 0, totalMissing = 0, totalFixed = 0, totalRemaining = 0, totalInvalid = 0, totalDup = 0, totalClasses = 0;
+        double weightedScore = 0;
+        for (SourceValidationEngine.UnitReport ur : reports) {
+            totalExpected += ur.classesExpected;
+            totalMissing += ur.classesMissing;
+            totalFixed += ur.methodsFixed;
+            totalRemaining += ur.methodsRemaining;
+            totalInvalid += ur.invalidCount();
+            totalDup += ur.duplicateTotal();
+            totalClasses += ur.classes.size();
+            weightedScore += ur.score() * Math.max(1, ur.classesExpected);
+        }
+        int overall = totalExpected > 0 ? (int) Math.round(weightedScore / totalExpected) : (reports.isEmpty() ? 0 : reports.get(0).score());
+
+        r.append("## Genel skor: ").append(overall).append(" / 100\n\n");
+        r.append("| Bileşen | Değer |\n|---|---|\n");
+        row(r, "Sınıf kurtarma", (totalExpected - totalMissing) + " / " + totalExpected + " (eksik: " + totalMissing + ")");
+        row(r, "Metot kurtarma (donor ile onarılan)", totalFixed + " / " + (totalFixed + totalRemaining) + " (çözülemeyen: " + totalRemaining + ")");
+        row(r, "Sözdizimi geçerli dosya", (totalClasses - totalInvalid) + " / " + totalClasses);
+        if (totalDup > 0) row(r, "Şüpheli yinelenen metot imzası", String.valueOf(totalDup) + " — splice/derleyici hatasına işaret edebilir, elle kontrol edin");
+
+        for (SourceValidationEngine.UnitReport ur : reports) {
+            r.append("\n## ").append(ur.label).append(" — skor: ").append(ur.score()).append(" / 100\n\n");
+            r.append("| Bileşen | Oran |\n|---|---|\n");
+            row(r, "Sınıf kurtarma", pct(ur.classRecoveryRatio()));
+            row(r, "Metot kurtarma", pct(ur.methodRecoveryRatio()));
+            row(r, "Sözdizimi geçerliliği", pct(ur.syntaxValidRatio()));
+            List<SourceValidationEngine.ClassReport> invalid = ur.classes.stream()
+                    .filter(c -> c.status == SourceValidationEngine.Status.SYNTAX_INVALID).toList();
+            if (!invalid.isEmpty()) {
+                r.append("\n### Sözdizimi doğrulanamayan sınıflar (").append(invalid.size()).append(")\n\n");
+                r.append("| Sınıf | Durum | İlk hata |\n|---|---|---|\n");
+                for (var c : invalid) {
+                    String first = c.problems.isEmpty() ? "" : c.problems.get(0).replace("|", "\\|");
+                    r.append("| `").append(c.name.replace('/', '.')).append("` | ").append(c.status)
+                            .append(" | `").append(first.length() > 140 ? first.substring(0, 140) + "…" : first).append("` |\n");
+                }
+            }
+            List<SourceValidationEngine.ClassReport> dup = ur.classes.stream().filter(c -> c.duplicateMethods > 0).toList();
+            if (!dup.isEmpty()) {
+                r.append("\n### Yinelenen metot imzası taşıyan sınıflar (").append(dup.size()).append(")\n\n");
+                for (var c : dup) r.append("- `").append(c.name.replace('/', '.')).append("` — ").append(c.duplicateMethods).append(" yineleme\n");
+            }
+        }
+        Files.writeString(outRoot.resolve("KALITE_RAPORU.md"), r.toString(), StandardCharsets.UTF_8);
+    }
+
+    private static String pct(double ratio) {
+        return String.format(Locale.ROOT, "%%%.1f", ratio * 100);
     }
 
     /** Pulls out each method whose body still contains the Vineflower "couldn't decompile" bytecode dump. */

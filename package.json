@@ -72,8 +72,5 @@
     "electron": "^45.3.4",
     "electron-builder": "^26.18.0",
     "javascript-obfuscator": "^5.11.0"
-  },
-  "dependencies": {
-    "nodejs-whisper": "^0.4.1"
   }
 }
