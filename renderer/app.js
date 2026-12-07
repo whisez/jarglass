@@ -327,6 +327,7 @@ const LOADERS = {
   bindBrowser();
   bindInventory();
   bindBenchmark();
+  bindMapping();
   jg.onEvent(onEngineEvent);
   renderSettings();
   renderHistory();
@@ -1752,6 +1753,79 @@ function renderBytecodeModal(selected) {
   $$('.bc-member[data-kind]', $('#bcBody')).forEach((el) => el.addEventListener('click', () => {
     renderBytecodeModal({ kind: el.dataset.kind, i: Number(el.dataset.i) });
   }));
+}
+
+// ======================================================================== Mapping Manager
+
+function bindMapping() {
+  $('#mapRun').addEventListener('click', runMapping);
+  $('#mapVersion').addEventListener('keydown', (e) => { if (e.key === 'Enter') runMapping(); });
+}
+
+async function runMapping() {
+  const version = $('#mapVersion').value.trim();
+  if (!version) { toast('Bir Minecraft sürümü gir (örn. 1.20.1)', 'err'); return; }
+  const sourceNs = $('#mapSource').value;
+  const targets = [];
+  if ($('#mapTgtMojang').checked) targets.push('mojang');
+  if ($('#mapTgtYarn').checked) targets.push('yarn');
+  if ($('#mapTgtMcp').checked) targets.push('mcp');
+  if (!targets.length) { toast('En az bir hedef eşleme seç', 'err'); return; }
+  if (targets.length > 2) { toast('En fazla 2 hedef karşılaştırılabilir', 'err'); return; }
+  const btn = $('#mapRun');
+  btn.disabled = true;
+  const prev = btn.innerHTML;
+  btn.innerHTML = `${icon('clock')}İndiriliyor…`;
+  $('#mapResults').innerHTML = `<div class="inv-section muted">Eşleme(ler) indiriliyor ve ayrıştırılıyor — büyük sürümlerde biraz sürebilir…</div>`;
+  try {
+    const { result, error } = await jg.mapping(version, sourceNs, targets);
+    if (error || !result) { $('#mapResults').innerHTML = `<div class="inv-section muted">${esc(error || 'Eşleme alınamadı')}</div>`; return; }
+    renderMappingResults(result);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = prev;
+  }
+}
+
+function renderMappingResults(d) {
+  const cards = d.results.map((r) => `
+    <div class="map-card glass">
+      <h5>${esc(mapTargetLabel(r.target))}</h5>
+      ${r.ok
+        ? `<span class="badge ok">${esc(r.label)}</span><span class="muted" style="font-size:12px">${fmtNum(r.classCount)} sınıf · ${fmtNum(r.methodCount)} metot · ${fmtNum(r.fieldCount)} alan</span>`
+        : `<span class="badge err">başarısız</span><span class="muted" style="font-size:12px">${esc(r.error)}</span>`}
+    </div>`).join('');
+
+  let previewHtml = '';
+  const ok = d.results.filter((r) => r.ok);
+  if (ok.length === 1) {
+    previewHtml = `<div class="inv-section glass"><h4>Önizleme — ${esc(mapTargetLabel(ok[0].target))} (ilk ${fmtNum(ok[0].sampleClasses.length)})</h4>
+      <table class="inv-table"><thead><tr><th>Obfuscated</th><th>${esc(mapTargetLabel(ok[0].target))}</th></tr></thead><tbody>${
+        ok[0].sampleClasses.map((s) => `<tr><td class="mono nm">${esc(s.from)}</td><td class="mono nm">${esc(s.to)}</td></tr>`).join('')
+      }</tbody></table></div>`;
+  }
+
+  let compareHtml = '';
+  if (d.comparison) {
+    if (!d.comparison.comparable) {
+      compareHtml = `<div class="inv-section muted">Karşılaştırma yapılamadı — her iki hedef de başarıyla indirilmeliydi.</div>`;
+    } else {
+      compareHtml = `<div class="inv-section glass">
+        <h4>Karşılaştırma: ${esc(mapTargetLabel(d.results[0].target))} ↔ ${esc(mapTargetLabel(d.results[1].target))}</h4>
+        <p class="muted" style="margin:0 0 10px">${fmtNum(d.comparison.sameCount)} sınıf her iki kaynakta da aynı okunabilir isme sahip,
+          ${fmtNum(d.comparison.differentCount)} sınıf farklı isimlendirilmiş (paket kuralları veya terminoloji farkı — "yanlış" değil, sadece farklı).</p>
+        ${d.comparison.differences.length ? `<table class="inv-table"><thead><tr><th>Obfuscated</th><th>${esc(mapTargetLabel(d.results[0].target))}</th><th>${esc(mapTargetLabel(d.results[1].target))}</th></tr></thead><tbody>${
+          d.comparison.differences.map((x) => `<tr><td class="mono nm">${esc(x.runtime)}</td><td class="mono nm">${esc(x.a)}</td><td class="mono nm">${esc(x.b)}</td></tr>`).join('')
+        }</tbody></table>` : ''}
+      </div>`;
+    }
+  }
+
+  $('#mapResults').innerHTML = `<div class="map-cards">${cards}</div>${compareHtml}${previewHtml}`;
+}
+
+function mapTargetLabel(target) {
+  return { mojang: 'Mojang (resmi)', yarn: 'Yarn', mcp: 'MCP' }[target] || target;
 }
 
 // ======================================================================== Benchmark Lab

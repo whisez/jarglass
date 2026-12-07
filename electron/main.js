@@ -298,6 +298,17 @@ ipcMain.handle('engine:bytecode', async (_e, file, className) => {
   return { result, error };
 });
 
+ipcMain.handle('engine:mapping', async (_e, version, sourceNs, targets) => {
+  let result = null;
+  let error = null;
+  await runEngine(['mapping', cacheDir, version, sourceNs, targets.join(',')], (ev) => {
+    if (ev.type === 'mapping') result = ev;
+    else if (ev.type === 'error') error = ev.msg;
+  });
+  if (!result && !error) error = 'Eşleme indirilemedi (internet bağlantısı veya Java 17+ gerekli olabilir)';
+  return { result, error };
+});
+
 ipcMain.handle('engine:benchmark', async () => {
   let result = null;
   let error = null;

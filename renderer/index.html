@@ -74,6 +74,7 @@
       <button class="nav-btn" data-view="browser"><svg><use href="#i-code"/></svg><span>Gezgin</span></button>
       <button class="nav-btn" data-view="inventory"><svg><use href="#i-layers"/></svg><span>JAR Analizi</span></button>
       <button class="nav-btn" data-view="benchmark"><svg><use href="#i-cube"/></svg><span>Benchmark</span></button>
+      <button class="nav-btn" data-view="mapping"><svg><use href="#i-tag"/></svg><span>Eşleme</span></button>
       <button class="nav-btn" data-view="history"><svg><use href="#i-history"/></svg><span>Geçmiş</span></button>
       <button class="nav-btn" data-view="settings"><svg><use href="#i-settings"/></svg><span>Ayarlar</span></button>
     </nav>
@@ -273,6 +274,30 @@
         <button class="btn primary" id="benchRun"><svg><use href="#i-play"/></svg> Çalıştır</button>
       </div>
       <div class="bench-root hidden" id="benchRoot"></div>
+    </section>
+
+    <!-- ======================== MAPPING MANAGER ======================== -->
+    <section class="view" id="view-mapping">
+      <div class="map-form glass">
+        <div class="panel-title"><svg><use href="#i-tag"/></svg>Eşleme Yöneticisi</div>
+        <p class="muted" style="margin:4px 0 14px">Minecraft sürümü için gerçek eşleme kaynaklarını indirip inceler;
+          iki kaynak seçilirse aynı obfuscated isim için ikisinin ne söylediğini satır satır karşılaştırır.</p>
+        <div class="map-row">
+          <label>Minecraft sürümü<input id="mapVersion" placeholder="örn. 1.20.1" spellcheck="false" autocomplete="off"></label>
+          <label>Kaynak isim şeması<select id="mapSource">
+            <option value="intermediary">Intermediary (Fabric/Quilt)</option>
+            <option value="srg">SRG (Forge 1.17+)</option>
+            <option value="mcp">Searge (Eski Forge)</option>
+          </select></label>
+        </div>
+        <div class="map-row">
+          <label class="map-check"><input type="checkbox" id="mapTgtMojang" checked> Mojang (resmi)</label>
+          <label class="map-check"><input type="checkbox" id="mapTgtYarn"> Yarn</label>
+          <label class="map-check"><input type="checkbox" id="mapTgtMcp"> MCP</label>
+          <button class="btn primary" id="mapRun"><svg><use href="#i-search"/></svg> Getir / Karşılaştır</button>
+        </div>
+      </div>
+      <div class="map-results" id="mapResults"></div>
     </section>
 
     <!-- ======================== HISTORY ======================== -->

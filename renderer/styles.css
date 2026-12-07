@@ -337,6 +337,22 @@ h2 { font-size: 22px; }
 .bec-time { font-size: 12px; color: var(--text-3); }
 .bec-counts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
+/* ---------------------------------------------------------------- mapping manager */
+#view-mapping { display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.map-form { padding: 16px 18px; }
+.map-row { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+.map-row label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-3); }
+.map-row input[type="text"], .map-row input:not([type]), .map-row select {
+  height: 34px; padding: 0 11px; border-radius: 10px; background: var(--glass-dark); border: 1px solid var(--line);
+  color: var(--text); font-size: 13px; min-width: 180px;
+}
+.map-row input:focus, .map-row select:focus { outline: 0; border-color: var(--hi); }
+.map-check { flex-direction: row !important; align-items: center; gap: 7px !important; font-size: 13px !important; color: var(--text-2) !important; cursor: pointer; }
+.map-results { display: flex; flex-direction: column; gap: 14px; }
+.map-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.map-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.map-card h5 { margin: 0; font-size: 13px; font-weight: 600; }
+
 .code-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0; overflow: hidden; }
 .code-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); min-height: 50px; }
 #codeMeta { white-space: nowrap; margin: 0 6px 0 10px; }

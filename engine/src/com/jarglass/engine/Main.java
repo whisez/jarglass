@@ -5,6 +5,7 @@ import com.jarglass.engine.protect.JarProtector;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,6 +98,23 @@ public final class Main {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("list", list);
                     Out.emit("versions", m);
+                }
+                case "mapping" -> {
+                    // mapping <cacheDir> <version> <sourceNs> <target1>[,<target2>]
+                    Path cache = Paths.get(args[1]);
+                    String version = args[2];
+                    String sourceNs = args[3];
+                    String[] targets = args[4].split(",");
+                    MappingProvider mp = new MappingProvider(cache);
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("version", version);
+                    out.put("sourceNs", sourceNs);
+                    List<Map<String, Object>> results = new ArrayList<>();
+                    for (String target : targets) results.add(MappingPreview.build(mp, sourceNs, target, version));
+                    if (results.size() == 2) out.put("comparison", MappingPreview.compare(results.get(0), results.get(1)));
+                    for (Map<String, Object> r : results) r.remove("_classes"); // internal only, used above for the comparison
+                    out.put("results", results);
+                    Out.emit("mapping", out);
                 }
                 case "match" -> {
                     // diagnostics: match <jar> <mcVersion> <cacheDir> <dumpFile>

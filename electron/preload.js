@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('jg', {
   inventory: (file) => ipcRenderer.invoke('engine:inventory', file),
   bytecode: (file, className) => ipcRenderer.invoke('engine:bytecode', file, className),
   benchmark: () => ipcRenderer.invoke('engine:benchmark'),
+  mapping: (version, sourceNs, targets) => ipcRenderer.invoke('engine:mapping', version, sourceNs, targets),
   scan: (file) => ipcRenderer.invoke('engine:scan', file),
   protect: (jobId, cfg) => ipcRenderer.invoke('engine:protect', jobId, cfg),
   versions: () => ipcRenderer.invoke('engine:versions'),
