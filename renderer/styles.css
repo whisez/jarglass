@@ -346,7 +346,9 @@ h2 { font-size: 22px; }
 .bec-counts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
 /* ---------------------------------------------------------------- mapping manager */
-#view-mapping { display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+/* NOT display here: an #id selector would beat .view.active's class selector and stay visible even when
+   this view isn't the active one (exactly that bug shipped once — never repeat it). */
+#view-mapping.active { gap: 14px; overflow: auto; }
 .map-form { padding: 16px 18px; }
 .map-row { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
 .map-row label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-3); }
