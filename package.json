@@ -9,6 +9,7 @@
   "private": true,
   "scripts": {
     "engine": "node scripts/build-engine.mjs",
+    "test:engine": "node scripts/test-engine.mjs",
     "jre": "node scripts/build-jre.mjs",
     "start": "electron .",
     "dev": "node scripts/build-engine.mjs && electron .",
