@@ -305,6 +305,7 @@ const state = {
   cancelRequested: false,
   versions: null,
   lastResults: [],
+  inventory: null,    // JarInventory.Report of the last JAR opened via "JAR Analizi"
 };
 
 const LOADERS = {
@@ -322,6 +323,7 @@ const LOADERS = {
   bindDrop();
   bindHome();
   bindBrowser();
+  bindInventory();
   jg.onEvent(onEngineEvent);
   renderSettings();
   renderHistory();
@@ -349,6 +351,7 @@ function go(view) {
   if (view === 'history') renderHistory();
   if (view === 'settings') renderSettings(true);
   if (view === 'browser') $('#browserEmpty').classList.toggle('hidden', !!B.root), $('#browser').classList.toggle('hidden', !B.root);
+  if (view === 'inventory') $('#invEmpty').classList.toggle('hidden', !!state.inventory), $('#invRoot').classList.toggle('hidden', !state.inventory);
 }
 
 // ======================================================================== toasts
@@ -1692,4 +1695,148 @@ function renderOptionsDefaults(host) {
   $$('#setSegMap button', host).forEach((b) => b.addEventListener('click', () => {
     saveSettings({ mapping: b.dataset.v });
   }));
+}
+
+// ======================================================================== JAR Analizi (envanter)
+
+function bindInventory() {
+  $('#invPick').addEventListener('click', pickInventoryJar);
+  $('#invSearch').addEventListener('input', renderInventoryTable);
+}
+
+async function pickInventoryJar() {
+  const paths = await jg.pickJars();
+  if (!paths.length) return;
+  const file = paths[0];
+  const empty = $('#invEmpty');
+  empty.innerHTML = `<svg><use href="#i-layers"/></svg><h2>${esc(basename(file))} taranıyor…</h2><p class="muted">Sınıflar, kaynaklar ve manifest okunuyor — çıkarma yapılmıyor, sadece okuma.</p>`;
+  const { result, error } = await jg.inventory(file);
+  if (error || !result) {
+    toast(error || 'JAR envanteri çıkarılamadı', 'err');
+    resetInventoryEmpty();
+    return;
+  }
+  state.inventory = { file, ...result };
+  state.invFilter = { pkg: null, special: null };
+  go('inventory');
+  renderInventorySummary();
+  renderInventoryPackages();
+  renderInventoryTable();
+}
+
+function resetInventoryEmpty() {
+  const empty = $('#invEmpty');
+  empty.innerHTML = `<svg><use href="#i-layers"/></svg><h2>Bir JAR seç</h2>
+    <p class="muted">Herhangi bir JAR'ın (çıkarmadan) paket/sınıf/metot envanterini, manifest'ini,
+      kaynak dosyalarını ve olası çakışmaları gör.</p>
+    <button class="btn primary" id="invPick"><svg><use href="#i-folder"/></svg> JAR Seç</button>`;
+  $('#invPick').addEventListener('click', pickInventoryJar);
+}
+
+function renderInventorySummary() {
+  const d = state.inventory;
+  const chips = [
+    `<span class="chip"><b>${fmtNum(d.totalClasses)}</b> sınıf</span>`,
+    `<span class="chip"><b>${fmtNum(d.totalResources)}</b> kaynak</span>`,
+    `<span class="chip"><b>${fmtSize(d.totalSize)}</b></span>`,
+  ];
+  if (d.brokenClasses) chips.push(`<span class="badge warn">${fmtNum(d.brokenClasses)} okunamayan sınıf</span>`);
+  if (d.duplicateClasses.length) chips.push(`<span class="badge warn">${fmtNum(d.duplicateClasses.length)} çakışan sınıf</span>`);
+  if (d.unresolvedSupertypes.length) chips.push(`<span class="badge warn">${fmtNum(d.unresolvedSupertypes.length)} çözülemeyen üst tip</span>`);
+  if (!d.duplicateClasses.length && !d.unresolvedSupertypes.length && !d.brokenClasses) chips.push(`<span class="badge ok">${icon('check')}çakışma bulunamadı</span>`);
+  $('#invSummary').innerHTML = `<b style="margin-right:6px">${esc(basename(d.file))}</b>` + chips.join('')
+    + `<span class="grow"></span><button class="btn ghost" id="invPickAnother">${icon('folder')}Başka JAR</button>`;
+  $('#invPickAnother').addEventListener('click', pickInventoryJar);
+}
+
+function invPackageCounts() {
+  const pkgs = new Map();
+  for (const c of state.inventory.classes) {
+    const k = c.pkg || '(default paket)';
+    pkgs.set(k, (pkgs.get(k) || 0) + 1);
+  }
+  return [...pkgs.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function renderInventoryPackages() {
+  const d = state.inventory;
+  const f = state.invFilter || {};
+  const specials = [];
+  specials.push(`<div class="node" data-special="manifest">${icon('report', 'ic')}<span class="nm">Manifest</span></div>`);
+  specials.push(`<div class="node" data-special="resources">${icon('zip', 'ic')}<span class="nm">Kaynaklar</span><span class="pk">${fmtNum(d.totalResources)}</span></div>`);
+  if (d.duplicateClasses.length) specials.push(`<div class="node" data-special="duplicates">${icon('alert', 'ic')}<span class="nm">Çakışan sınıflar</span><span class="pk">${fmtNum(d.duplicateClasses.length)}</span></div>`);
+  if (d.unresolvedSupertypes.length) specials.push(`<div class="node" data-special="unresolved">${icon('alert', 'ic')}<span class="nm">Çözülemeyen üst tipler</span><span class="pk">${fmtNum(d.unresolvedSupertypes.length)}</span></div>`);
+  const all = `<div class="node ${!f.pkg && !f.special ? 'sel' : ''}" data-pkg="">${icon('layers', 'ic')}<span class="nm">Tüm sınıflar</span><span class="pk">${fmtNum(d.totalClasses)}</span></div>`;
+  const pkgRows = invPackageCounts().map(([p, n]) =>
+    `<div class="node ${f.pkg === p ? 'sel' : ''}" data-pkg="${esc(p)}">${icon('folder', 'ic')}<span class="nm">${esc(p)}</span><span class="pk">${fmtNum(n)}</span></div>`).join('');
+  $('#invPackages').innerHTML = specials.join('') + `<div style="height:8px"></div>` + all + pkgRows;
+  $$('[data-pkg]', $('#invPackages')).forEach((el) => el.addEventListener('click', () => {
+    state.invFilter = { pkg: el.dataset.pkg || null, special: null };
+    renderInventoryPackages();
+    renderInventoryTable();
+  }));
+  $$('[data-special]', $('#invPackages')).forEach((el) => el.addEventListener('click', () => {
+    state.invFilter = { pkg: null, special: el.dataset.special };
+    renderInventoryPackages();
+    renderInventoryTable();
+  }));
+}
+
+function renderInventoryTable() {
+  const d = state.inventory;
+  const f = state.invFilter || { pkg: null, special: null };
+  const q = ($('#invSearch').value || '').trim().toLowerCase();
+
+  if (f.special === 'manifest') {
+    $('#invCrumbs').innerHTML = `<span>Manifest</span>`;
+    const entries = Object.entries(d.manifest || {});
+    $('#invCount').textContent = fmtNum(entries.length) + ' girdi';
+    $('#invTableWrap').innerHTML = entries.length
+      ? `<dl class="kv inv-section">${entries.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`
+      : `<div class="inv-section muted">Bu JAR'da META-INF/MANIFEST.MF yok veya boş.</div>`;
+    return;
+  }
+  if (f.special === 'resources') {
+    $('#invCrumbs').innerHTML = `<span>Kaynaklar</span>`;
+    let res = d.resources.slice().sort((a, b) => b.size - a.size);
+    if (q) res = res.filter((r) => r.path.toLowerCase().includes(q));
+    $('#invCount').textContent = fmtNum(res.length) + ' dosya';
+    $('#invTableWrap').innerHTML = `<table class="inv-table"><thead><tr><th>Yol</th><th class="num">Boyut</th></tr></thead><tbody>${
+      res.map((r) => `<tr><td class="nm mono">${esc(r.path)}</td><td class="num">${fmtSize(r.size)}</td></tr>`).join('')
+    }</tbody></table>`;
+    return;
+  }
+  if (f.special === 'duplicates') {
+    $('#invCrumbs').innerHTML = `<span>Çakışan sınıflar</span>`;
+    $('#invCount').textContent = fmtNum(d.duplicateClasses.length);
+    $('#invTableWrap').innerHTML = `<div class="inv-section"><p class="muted" style="margin:0 0 10px">Aynı sınıf adı birden fazla arşivde bulundu — bu bir "shaded/gömülü bağımlılık çakışması" riskidir; hangisinin çalışma zamanında kazanacağı class-loader sırasına bağlıdır, JarGlass bunu belirlemez.</p><ul>${
+      d.duplicateClasses.map((x) => `<li class="mono">${esc(x)}</li>`).join('')
+    }</ul></div>`;
+    return;
+  }
+  if (f.special === 'unresolved') {
+    $('#invCrumbs').innerHTML = `<span>Çözülemeyen üst tipler</span>`;
+    $('#invCount').textContent = fmtNum(d.unresolvedSupertypes.length);
+    $('#invTableWrap').innerHTML = `<div class="inv-section"><p class="muted" style="margin:0 0 10px">Bu sınıfların üst sınıfı/arayüzü ne bu JAR'da ne de bilinen bir JDK/kütüphane paketinde bulundu — eksik bir bağımlılık olabilir. Bu kontrol yalnızca doğrudan üst sınıf/arayüz referanslarına bakar; metot gövdeleri içindeki referansları taramaz (bu nedenle kapsamı sınırlıdır).</p><ul>${
+      d.unresolvedSupertypes.map((x) => `<li class="mono">${esc(x)}</li>`).join('')
+    }</ul></div>`;
+    return;
+  }
+
+  let classes = d.classes;
+  if (f.pkg) classes = classes.filter((c) => (f.pkg === '(default paket)' ? !c.pkg : c.pkg === f.pkg));
+  if (q) classes = classes.filter((c) => c.name.toLowerCase().includes(q));
+  classes = classes.slice().sort((a, b) => a.name.localeCompare(b.name));
+  $('#invCrumbs').innerHTML = f.pkg ? `<span>${esc(f.pkg)}</span>` : `<span class="muted">Tüm sınıflar</span>`;
+  $('#invCount').textContent = fmtNum(classes.length) + ' sınıf';
+  const MAX = 2000;
+  const shown = classes.slice(0, MAX);
+  $('#invTableWrap').innerHTML = `<table class="inv-table"><thead><tr>
+      <th>Sınıf</th><th>Erişim</th><th>Üst sınıf</th><th class="num">Metot</th><th class="num">Alan</th><th class="num">Boyut</th>
+    </tr></thead><tbody>${shown.map((c) => `<tr>
+      <td class="nm mono" title="${esc(c.name.replace(/\//g, '.'))}">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</td>
+      <td class="muted">${esc(c.access)}</td>
+      <td class="muted mono">${c.superName ? esc(c.superName.replace(/\//g, '.')) : ''}</td>
+      <td class="num">${c.methods}</td><td class="num">${c.fields}</td><td class="num">${fmtSize(c.size)}</td>
+    </tr>`).join('')}</tbody></table>${classes.length > MAX ? `<div class="inv-section muted">+ ${fmtNum(classes.length - MAX)} sınıf daha — arama veya paket seçimiyle daraltın</div>` : ''}`;
 }

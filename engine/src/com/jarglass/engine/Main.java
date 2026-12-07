@@ -22,7 +22,7 @@ public final class Main {
         java.util.Locale.setDefault(java.util.Locale.ROOT);
         Out.init();
         if (args.length < 1) {
-            System.err.println("usage: analyze <jar> | decompile <base64 json> | versions <cacheDir>");
+            System.err.println("usage: analyze <jar> | inventory <jar> | decompile <base64 json> | versions <cacheDir>");
             System.exit(2);
         }
         int code = 0;
@@ -34,6 +34,12 @@ public final class Main {
                     Analyzer.Result r = Analyzer.analyze(jar, true);
                     r.path = p.toString();
                     Out.emitObject("analysis", r);
+                }
+                case "inventory" -> {
+                    Path p = Paths.get(args[1]).toAbsolutePath();
+                    JarContents jar = JarContents.read(p);
+                    JarInventory.Report r = JarInventory.build(jar);
+                    Out.emitObject("inventory", r);
                 }
                 case "scan" -> {
                     long t0 = System.currentTimeMillis();

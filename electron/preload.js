@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('jg', {
   pickFolder: (title) => ipcRenderer.invoke('dialog:folder', title),
 
   analyze: (file) => ipcRenderer.invoke('engine:analyze', file),
+  inventory: (file) => ipcRenderer.invoke('engine:inventory', file),
   scan: (file) => ipcRenderer.invoke('engine:scan', file),
   protect: (jobId, cfg) => ipcRenderer.invoke('engine:protect', jobId, cfg),
   versions: () => ipcRenderer.invoke('engine:versions'),

@@ -38,7 +38,7 @@ function findJava() {
 function heapArg(cmd) {
   const totalGb = os.totalmem() / 1024 ** 3;
   const freeGb = os.freemem() / 1024 ** 3;
-  if (cmd === 'analyze' || cmd === 'versions') {
+  if (cmd === 'analyze' || cmd === 'versions' || cmd === 'inventory') {
     const gb = Math.max(1, Math.min(3, Math.floor(Math.max(freeGb * 0.75, 2))));
     return `-Xmx${gb}g`;
   }
@@ -273,6 +273,17 @@ ipcMain.handle('engine:analyze', async (_e, file) => {
     else if (ev.type === 'error') error = ev.msg;
   });
   if (!result && !error) error = 'Analiz başarısız (Java 17+ gerekli olabilir)';
+  return { result, error };
+});
+
+ipcMain.handle('engine:inventory', async (_e, file) => {
+  let result = null;
+  let error = null;
+  await runEngine(['inventory', file], (ev) => {
+    if (ev.type === 'inventory') result = ev;
+    else if (ev.type === 'error') error = ev.msg;
+  });
+  if (!result && !error) error = 'JAR envanteri çıkarılamadı (Java 17+ gerekli olabilir)';
   return { result, error };
 });
 

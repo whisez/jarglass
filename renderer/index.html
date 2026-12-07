@@ -72,6 +72,7 @@
     <nav class="topnav" aria-label="Bölümler">
       <button class="nav-btn active" data-view="home"><svg><use href="#i-jar"/></svg><span>Çıkar</span></button>
       <button class="nav-btn" data-view="browser"><svg><use href="#i-code"/></svg><span>Gezgin</span></button>
+      <button class="nav-btn" data-view="inventory"><svg><use href="#i-layers"/></svg><span>JAR Analizi</span></button>
       <button class="nav-btn" data-view="history"><svg><use href="#i-history"/></svg><span>Geçmiş</span></button>
       <button class="nav-btn" data-view="settings"><svg><use href="#i-settings"/></svg><span>Ayarlar</span></button>
     </nav>
@@ -223,6 +224,40 @@
           </div>
           <div class="code" id="code"><div class="code-placeholder"><svg><use href="#i-filecode"/></svg><span>Soldan bir dosya seç</span></div></div>
         </section>
+      </div>
+    </section>
+
+    <!-- ======================== JAR ANALİZİ ======================== -->
+    <section class="view" id="view-inventory">
+      <div class="browser-empty glass" id="invEmpty">
+        <svg><use href="#i-layers"/></svg>
+        <h2>Bir JAR seç</h2>
+        <p class="muted">Herhangi bir JAR'ın (çıkarmadan) paket/sınıf/metot envanterini, manifest'ini,
+          kaynak dosyalarını ve olası çakışmaları gör.</p>
+        <button class="btn primary" id="invPick"><svg><use href="#i-folder"/></svg> JAR Seç</button>
+      </div>
+      <div class="inv-root hidden" id="invRoot">
+        <div class="inv-summary glass" id="invSummary"></div>
+        <div class="browser inv-browser">
+          <aside class="tree-pane glass">
+            <div class="tree-head">
+              <div class="tree-title">Paketler</div>
+              <div class="search">
+                <svg><use href="#i-search"/></svg>
+                <input id="invSearch" placeholder="Sınıf ara" spellcheck="false" autocomplete="off">
+              </div>
+            </div>
+            <div class="tree" id="invPackages"></div>
+          </aside>
+          <section class="code-pane glass">
+            <div class="code-head">
+              <div class="crumbs" id="invCrumbs"><span class="muted">Tüm sınıflar</span></div>
+              <div class="grow"></div>
+              <span class="muted mono small" id="invCount"></span>
+            </div>
+            <div class="inv-table-wrap" id="invTableWrap"></div>
+          </section>
+        </div>
       </div>
     </section>
 
