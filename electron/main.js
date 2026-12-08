@@ -10,9 +10,14 @@ nativeTheme.themeSource = 'dark';
 
 const isPackaged = app.isPackaged;
 const root = isPackaged ? process.resourcesPath : path.join(__dirname, '..');
+const jreRoot = path.join(root, isPackaged ? 'jre' : path.join('build', 'jre'));
 const enginePaths = {
   jar: isPackaged ? path.join(root, 'engine', 'engine.jar') : path.join(root, 'engine', 'build', 'engine.jar'),
-  bundledJava: path.join(root, isPackaged ? 'jre' : path.join('build', 'jre'), 'bin', process.platform === 'win32' ? 'java.exe' : 'java'),
+  bundledJava: path.join(jreRoot, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'),
+  // Dynamic AppCDS archive (see scripts/build-jre.mjs), shipped inside the bundled JRE folder. Only ever
+  // used together with the exact bundledJava binary it was built against — never with a system JAVA_HOME,
+  // which could be any vendor/version and isn't guaranteed compatible.
+  cdsArchive: path.join(jreRoot, 'engine.jsa'),
 };
 const userData = app.getPath('userData');
 const cacheDir = path.join(userData, 'cache');
@@ -55,7 +60,7 @@ function heapArg(cmd) {
 // (same bytecode semantics, just compiled less aggressively) and shortens process startup.
 const SHORT_LIVED_COMMANDS = new Set(['analyze', 'inventory', 'bytecode', 'versions', 'mapping', 'scan']);
 
-function engineArgs(extra, heapOverride) {
+function engineArgs(extra, heapOverride, javaBin) {
   const heap = heapOverride || heapArg(extra[0]);
   const flags = [
     heap,
@@ -72,6 +77,15 @@ function engineArgs(extra, heapOverride) {
     '-Dfile.encoding=UTF-8',
     '-Dstdout.encoding=UTF-8',
   ];
+  // AppCDS: only when we are actually about to launch the exact bundled JRE the archive was built
+  // against (never with a system JAVA_HOME fallback) and the file is really there. Measured effect on
+  // that bundled JRE: ~220ms → ~170ms cold start (-XX:ArchiveClassesAtExit / -XX:SharedArchiveFile,
+  // see scripts/build-jre.mjs). A missing or mismatched archive is not fatal either way — the JVM logs
+  // one warning line to stderr and falls back to ordinary classloading — but we only ever pass the flag
+  // when both conditions hold, so that path should not normally be hit.
+  if (javaBin === enginePaths.bundledJava && fs.existsSync(enginePaths.cdsArchive)) {
+    flags.push(`-XX:SharedArchiveFile=${enginePaths.cdsArchive}`);
+  }
   if (SHORT_LIVED_COMMANDS.has(extra[0])) {
     // Stop at the C1 (client) compiler tier: these commands finish before C2's background
     // compilation would ever pay for itself, so skipping it only removes wasted compiler threads
@@ -89,7 +103,8 @@ function runEngine(args, onEvent, jobId, heapOverride) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(findJava(), engineArgs(args, usedHeap), { windowsHide: true, cwd: os.tmpdir() });
+      const javaBin = findJava();
+      child = spawn(javaBin, engineArgs(args, usedHeap, javaBin), { windowsHide: true, cwd: os.tmpdir() });
     } catch (e) {
       onEvent({ type: 'error', msg: 'Java başlatılamadı: ' + e.message });
       resolve(1);

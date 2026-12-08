@@ -18,9 +18,9 @@ const backupDir = path.join(root, ".obf-backup");
 // same-named helper, breaking everything downstream (this is exactly what made the whole UI
 // unresponsive). The reliable fix is to concatenate all four into one script and obfuscate that as
 // a single unit, so there is only one of everything and nothing to collide with.
-const RENDERER_BUNDLE_ORDER = ["renderer/highlight.js", "renderer/app.js", "renderer/media.js", "renderer/effects.js"];
-const RENDERER_BUNDLE_INTO = "renderer/app.js"; // index.html keeps loading all four <script> tags;
-// the other three become empty stubs so their tags are harmless no-ops.
+const RENDERER_BUNDLE_ORDER = ["renderer/highlight.js", "renderer/jar-screens.js", "renderer/app.js", "renderer/media.js", "renderer/effects.js"];
+const RENDERER_BUNDLE_INTO = "renderer/app.js"; // index.html keeps loading all of these <script> tags;
+// the other ones become empty stubs so their tags are harmless no-ops.
 
 const otherTargets = ["electron/main.js", "electron/preload.js"];
 
