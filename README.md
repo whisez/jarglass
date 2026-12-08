@@ -31,6 +31,14 @@ Kendi JAR'ını çok katmanlı bir bytecode koruma hattından geçirme özelliğ
 - Çıktı Gradle düzeninde: `src/main/java`, `src/main/resources`, `nested/<jar>/…`, `DECOMPILE_REPORT.md`, isteğe bağlı `.zip`.
 - Dahili kaynak gezgini (sözdizimi renklendirme, dosya arama `Ctrl+P`), geçmiş, ayarlar.
 - Animasyonlu arayüz: sayfa geçişleri, kartların sırayla gelişi, bildirimler. **Ayarlar → Arayüz ve animasyon** bölümünden süre ayarlanır (Kapalı / Hızlı / Normal / Yavaş ya da 0–3x kaydırıcı) ve hareketli arka plan kapatılabilir.
+- **JAR Analizi ekranı:** bir JAR'ı (ve iç içe/shaded jar'larını) hiç çıkarmadan tarayan envanter — paket/sınıf listesi (erişim, üst sınıf, arayüzler, metot/alan sayısı, boyut), kaynak dosyaları, manifest ana nitelikleri; birden fazla arşivde aynı isimle bulunan sınıfları ("çakışan sınıf") ve JAR içinde ya da bilinen JDK/kütüphane paketlerinde bulunamayan üst sınıf/arayüz referanslarını ("çözülemeyen üst tip") ayrıca listeler.
+- **Bytecode Inspector:** ASM `ClassNode`/`Textifier` tabanlı sınıf görünümü — alanlar (sabit değer, imza, anotasyon), metotlar (erişim, exceptions, local variable table, try/catch tablosu, instruction sayısı ve insan-okunur instruction listesi), tekilleştirilmiş `invokedynamic` bootstrap metot listesi. JAR Analizi ekranındaki sınıf tablosundan bir modal olarak açılır.
+- **Benchmark Lab:** 8 gerçek fixture sınıfı (lambda, anonim sınıf, inner/static nested sınıf, generics+wildcard, record, enum+switch expression, try-with-resources+multi-catch, sentetik bridge metot) üzerinde Vineflower/CFR/Procyon/JD-Core'u gerçekten çalıştırıp `SourceValidationEngine`/`MethodSplicer` ile doğrulayan karşılaştırma ekranı (motor başına ok/kısmi/hatalı/yok sayıları).
+- **Mapping Manager / Eşleme ekranı:** gerçek bir eşleme setini (Mojang/Yarn/MCP) indirip özetler (sınıf/metot/alan sayısı, örnek sınıf eşlemeleri) ve aynı kaynak isim uzayından iki hedefi karşılaştırarak hangi sınıfların aynı/farklı okunabilir isme sahip olduğunu gösterir.
+- **Kalite Raporu:** JavaParser tabanlı Source Validation Engine, her kaydedilen `.java` dosyasını parse ederek SYNTAX_VALID / PARTIAL_RECOVERY / SYNTAX_INVALID / UNVERIFIED olarak sınıflandırır, yinelenen metot imzalarını arar ve açıklanabilir 0-100 kalite skoru (sınıf kurtarma %40, metot kurtarma %40, sözdizimi geçerliliği %20) üretir; sonuç `KALITE_RAPORU.md`'ye yazılır.
+- Çözülemeyen metotlar için `AI_YARDIM.md` oluşturulur: ilgili metotların bytecode dökümüyle birlikte, bir AI'dan yardım istemeye hazır bir özet içerir.
+- Ana ekranda, WebGL destekliyorsa Three.js ile render edilen, yavaşça dönen yarı saydam camsı bir küp (3D kimlik elementi) — içinde gerçek bir "sınıf yapısı" grafiği (düğümler = alan/metot, kenarlar = referans) taşır; WebGL yoksa veya başarısız olursa statik 2D ikona döner.
+- **Ayarlar → Kompakt gezinme:** üst menüyü kalıcı olarak ikon-only yapan aç/kapa anahtarı.
 
 ## Kurulum
 
@@ -45,6 +53,7 @@ Gerekenler: JDK 17+ (jlink için JDK), Node.js 20+.
 npm install
 npm run dev        # motoru derler ve uygulamayı açar
 npm run dist       # motor + gömülü JRE + Windows kurulum dosyası
+npm run test:engine   # JUnit 5 regresyon testleri
 ```
 
 Yapı:

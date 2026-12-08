@@ -49,11 +49,21 @@ function heapArg(cmd) {
   return `-Xmx${gb}g`;
 }
 
+// Commands that run a quick, one-shot inspection and exit in well under a second of CPU work:
+// for these the JVM never runs long enough to benefit from C2's extra optimization passes, so
+// capping tiered compilation at C1 removes pure warm-up overhead without changing any output
+// (same bytecode semantics, just compiled less aggressively) and shortens process startup.
+const SHORT_LIVED_COMMANDS = new Set(['analyze', 'inventory', 'bytecode', 'versions', 'mapping', 'scan']);
+
 function engineArgs(extra, heapOverride) {
   const heap = heapOverride || heapArg(extra[0]);
-  return [
+  const flags = [
     heap,
     '-Xms128m',
+    // Explicit (matches the JVM default already, but pins it so a future JDK/config change can't
+    // silently disable CDS for us): reuses the JDK's prelinked class-data archive to skip class
+    // parsing/verification work on every cold start.
+    '-Xshare:auto',
     '-XX:+UseG1GC',
     '-XX:MaxHeapFreeRatio=30',
     '-XX:MinHeapFreeRatio=15',
@@ -61,10 +71,16 @@ function engineArgs(extra, heapOverride) {
     '-XX:+ExitOnOutOfMemoryError',
     '-Dfile.encoding=UTF-8',
     '-Dstdout.encoding=UTF-8',
-    '-jar',
-    enginePaths.jar,
-    ...extra,
   ];
+  if (SHORT_LIVED_COMMANDS.has(extra[0])) {
+    // Stop at the C1 (client) compiler tier: these commands finish before C2's background
+    // compilation would ever pay for itself, so skipping it only removes wasted compiler threads
+    // and CPU contention during the JVM's brief lifetime — the interpreted/C1 bytecode behaves
+    // identically, it is just not further optimized.
+    flags.push('-XX:TieredStopAtLevel=1');
+  }
+  flags.push('-jar', enginePaths.jar, ...extra);
+  return flags;
 }
 
 /** Runs the engine and streams every JSON line to onEvent. Resolves with the exit code. */
