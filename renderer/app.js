@@ -1106,7 +1106,7 @@ function openProtectView(item) {
       </div>
     </div>
     <div class="action-bar">
-      <button class="btn ghost" id="protBack2">← Vazgeç</button>
+      <button class="btn solid" id="protBack2">← Vazgeç</button>
       <div id="protStatus" class="grow" style="min-width:220px"></div>
       <button class="btn primary big" id="protRun">${icon('bolt')}18 Katmanlı Korumayı Başlat</button>
     </div>`;

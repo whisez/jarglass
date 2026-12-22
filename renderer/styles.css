@@ -62,6 +62,8 @@ h2 { font-size: 22px; }
 .btn:active { filter: brightness(.9); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
 .btn.ghost:hover { background: var(--raise); color: var(--text); }
+.btn.solid { background: var(--panel-solid); } /* 3B arka planın üstünde çıplak duran düğme */
+#protStatus:not(:empty) { background: var(--panel-solid); border-radius: var(--r-m); padding: 6px 12px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.1); }
 .btn.accent { background: var(--accent-soft); border-color: var(--accent-line); }
