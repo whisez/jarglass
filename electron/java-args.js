@@ -17,13 +17,15 @@ module.exports = (enginePaths) => {
     return 'java';
   }
 
-  function heapArg(cmd) {
+  /** @param wantedGb the user's own choice for long jobs, 0 = decide here */
+  function heapArg(cmd, wantedGb = 0) {
     const totalGb = os.totalmem() / 1024 ** 3;
     const freeGb = os.freemem() / 1024 ** 3;
     if (cmd === 'analyze' || cmd === 'versions' || cmd === 'inventory' || cmd === 'bytecode') {
       const gb = Math.max(1, Math.min(3, Math.floor(Math.max(freeGb * 0.75, 2))));
       return `-Xmx${gb}g`;
     }
+    if (wantedGb > 0) return `-Xmx${Math.max(1, Math.min(wantedGb, Math.floor(totalGb * 0.8) || 1))}g`;
     // Never ask Windows for more commit space than available free RAM + 2 GB headroom
     const byTotal = Math.floor(totalGb * 0.5);
     const byFree = Math.max(2, Math.floor(freeGb + 2));
@@ -53,6 +55,8 @@ module.exports = (enginePaths) => {
       '-XX:+ExitOnOutOfMemoryError',
       '-Dfile.encoding=UTF-8',
       '-Dstdout.encoding=UTF-8',
+      '-Xss4m', // deeply nested code overflows the default stack of the decompilers' worker threads
+      `-Djarglass.parent=${process.pid}`, // the engine ends itself when this process is gone
     ];
     // AppCDS: only when we are actually about to launch the exact bundled JRE the archive was built
     // against (never with a system JAVA_HOME fallback) and the file is really there. Measured effect on

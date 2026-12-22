@@ -267,6 +267,7 @@ final class StringDecrypt {
                     if ((f.access & (Opcodes.ACC_STATIC | Opcodes.ACC_FINAL)) == (Opcodes.ACC_STATIC | Opcodes.ACC_FINAL) && f.value != null
                             && !onlyClinit.containsKey(cn.name + "." + f.name))
                         constFields.put(cn.name + "." + f.name, f.value);
+            for (String f : numberPools(onlyClinit)) poolFields.add(f);
             for (Map.Entry<String, Boolean> e : onlyClinit.entrySet()) {
                 if (!e.getValue()) continue;
                 String owner = e.getKey().substring(0, e.getKey().lastIndexOf('.'));
@@ -279,6 +280,32 @@ final class StringDecrypt {
                 if (fn.desc.startsWith("[") || k == 'I' || k == 'J' || (k != 'L' && obfuscatedName(name))
                         || fn.desc.equals("Ljava/lang/String;") && (fn.access & Opcodes.ACC_FINAL) != 0) poolFields.add(e.getKey());
             }
+        }
+
+        /**
+         * Hidden numbers: {@code (literal ^ pool[7])} where the pool is a private int table computed by the initialiser.
+         * Real tables are also passed around, indexed by variables or filled from literals; a pool never is.
+         */
+        private Set<String> numberPools(Map<String, Boolean> onlyClinit) {
+            Set<String> found = new HashSet<>();
+            for (ClassNode cn : classes.values())
+                for (FieldNode f : cn.fields) {
+                    if (!f.desc.equals("[I") && !f.desc.equals("[J") || (f.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) != (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) continue;
+                    if (!Boolean.TRUE.equals(onlyClinit.get(cn.name + "." + f.name))) continue;
+                    int reads = 0, odd = 0, mixed = 0;
+                    for (MethodNode m : cn.methods) {
+                        if (m.name.equals("<clinit>")) continue;
+                        for (AbstractInsnNode in : m.instructions) {
+                            if (!(in instanceof FieldInsnNode g) || !g.owner.equals(cn.name) || !g.name.equals(f.name)) continue;
+                            AbstractInsnNode idx = next(in), load = idx == null ? null : next(idx), then = load == null ? null : next(load);
+                            if (idx == null || !isPush(idx) || load == null || load.getOpcode() != Opcodes.IALOAD && load.getOpcode() != Opcodes.LALOAD) { odd++; continue; }
+                            reads++;
+                            if (then != null && (isArith(then.getOpcode()) || then.getOpcode() == Opcodes.I2L)) mixed++;
+                        }
+                    }
+                    if (odd == 0 && reads >= 2 && mixed == reads) found.add(cn.name + "." + f.name);
+                }
+            return found;
         }
 
         boolean candidate(ClassNode cn, MethodNode m) {

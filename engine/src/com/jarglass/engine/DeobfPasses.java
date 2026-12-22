@@ -1,0 +1,229 @@
+package com.jarglass.engine;
+
+import com.jarglass.engine.deobf.DeobfPipeline;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.*;
+import org.objectweb.asm.tree.analysis.Analyzer;
+import org.objectweb.asm.tree.analysis.BasicInterpreter;
+
+import java.util.*;
+
+/**
+ * The deobfuscation steps in the order they run. Every step works on the whole archive and is checked afterwards: a
+ * class that could be analysed before and cannot be any more, or a call that has lost its target, is put back to what
+ * it was before the step. No step loads or runs a class of the archive.
+ */
+final class DeobfPasses {
+    /** Everything the steps count, for the report. */
+    static final class Totals {
+        final Deobf.Stats strings = new Deobf.Stats();
+        final FlowClean.Stats flow = new FlowClean.Stats();
+        final HiddenCalls.Stats calls = new HiddenCalls.Stats();
+        final Devirt.Stats vm = new Devirt.Stats();
+        final DeobfPipeline.Report pipeline = new DeobfPipeline.Report();
+        final Map<String, Outcome> passes = new LinkedHashMap<>();
+        /** Encrypted archives that were found and could not be opened. */
+        final List<String> closedVaults = new ArrayList<>();
+    }
+
+    static final class Outcome {
+        final String id, label;
+        int changed, undone;
+        long ms;
+        String error;
+        Outcome(String id, String label) { this.id = id; this.label = label; }
+        Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id); m.put("label", label); m.put("changed", changed); m.put("undone", undone); m.put("ms", ms);
+            if (error != null) m.put("error", error);
+            return m;
+        }
+    }
+
+    private interface Step { void run(Map<String, byte[]> entries, Totals t, Map<String, String> renames) throws Exception; }
+    private record Pass(String id, String label, Step step) {}
+
+    /** id -> pass, in the default order. The ids are stored in the user's settings: never rename one. */
+    private static final Map<String, Pass> ALL = new LinkedHashMap<>();
+    private static void add(String id, String label, Step s) { ALL.put(id, new Pass(id, label, s)); }
+    static {
+        add("vm", "Sanal makine (Radon VM)", (e, t, r) -> Devirt.apply(e, t.vm));
+        add("calls", "Gizlenmiş çağrılar", (e, t, r) -> HiddenCalls.apply(e, t.calls));
+        add("zkm", "ZKM · Allatori · Unicode adlar", (e, t, r) -> {
+            DeobfPipeline.Report p = DeobfPipeline.run(e);
+            t.pipeline.mergeFrom(p);
+            r.putAll(p.classRenames);
+        });
+        add("flow", "Sahte dallar ve try/catch", (e, t, r) -> FlowClean.apply(e, t.flow));
+        add("strings", "Şifreli metin ve sayılar", (e, t, r) -> StringDecrypt.apply(e, t.strings));
+        add("leftovers", "Koruma kalıntıları", (e, t, r) -> FlowClean.strip(e, t.flow));
+        add("fold", "Sabit koşul ve ölü kod", (e, t, r) -> {
+            Set<String> pools = new HashSet<>();
+            for (Map.Entry<String, byte[]> c : e.entrySet())
+                if (JarContents.isClass(c.getKey())) try { Deobf.collectExternalFieldRefs(c.getValue(), pools); } catch (RuntimeException ignored) {}
+            for (Map.Entry<String, byte[]> c : e.entrySet())
+                if (JarContents.isClass(c.getKey())) try { c.setValue(Deobf.apply(c.getValue(), pools, t.strings)); } catch (RuntimeException ignored) {}
+        });
+    }
+
+    static List<String> ids() { return new ArrayList<>(ALL.keySet()); }
+
+    /** @param order pass ids to run, in this order; null or empty for all in the default order. @return class renames */
+    static Map<String, String> run(Map<String, byte[]> entries, List<String> order, Totals totals) {
+        Map<String, String> renames = new LinkedHashMap<>();
+        List<String> todo = order == null ? ids() : order;
+        for (String id : todo) {
+            Pass p = ALL.get(id);
+            if (p == null) continue;
+            Out.stage("remap", p.label + " çözülüyor");
+            Outcome o = totals.passes.computeIfAbsent(id, k -> new Outcome(p.id, p.label));
+            long t0 = System.currentTimeMillis();
+            Map<String, byte[]> before = new HashMap<>();
+            for (Map.Entry<String, byte[]> e : entries.entrySet()) if (JarContents.isClass(e.getKey())) before.put(e.getKey(), e.getValue());
+            Map<String, String> renamed = new LinkedHashMap<>();
+            try {
+                p.step.run(entries, totals, renamed);
+                check(entries, before, renamed, o);
+            } catch (Throwable t) {
+                o.error = String.valueOf(t);
+                restore(entries, before);
+                renamed.clear();
+                Out.warn(p.label + " adımı geri alındı: " + t);
+            }
+            renames.putAll(renamed);
+            o.ms += System.currentTimeMillis() - t0;
+        }
+        return renames;
+    }
+
+    private static void restore(Map<String, byte[]> entries, Map<String, byte[]> before) {
+        entries.keySet().removeIf(k -> JarContents.isClass(k) && !before.containsKey(k));
+        entries.putAll(before);
+    }
+
+    private static void check(Map<String, byte[]> entries, Map<String, byte[]> before, Map<String, String> renamed, Outcome o) {
+        List<String> changed = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : entries.entrySet())
+            if (JarContents.isClass(e.getKey()) && before.get(e.getKey()) != e.getValue() && !Arrays.equals(before.get(e.getKey()), e.getValue())) changed.add(e.getKey());
+        if (changed.isEmpty() && entries.size() >= before.size()) return;
+        Set<String> bad = new LinkedHashSet<>();
+        for (String k : changed) {
+            byte[] old = before.get(k);
+            if (sound(entries.get(k)) || old != null && !sound(old)) continue;
+            bad.add(k);
+        }
+        // undoing single classes only makes sense while every class still has its old name
+        boolean single = renamed.isEmpty();
+        Set<String> lost = dangling(entries);
+        lost.removeAll(dangling(before));
+        if (!lost.isEmpty() && single) for (String target : lost) { String k = target.substring(0, target.indexOf(' ')) + ".class"; if (before.containsKey(k)) bad.add(k); }
+        if (!bad.isEmpty() || !lost.isEmpty()) {
+            if (single) {
+                for (String k : bad) entries.put(k, before.get(k));
+                Set<String> still = dangling(entries);
+                still.removeAll(dangling(before));
+                if (!still.isEmpty()) { restore(entries, before); bad.addAll(changed); }
+            } else if (!lost.isEmpty()) {
+                restore(entries, before);
+                renamed.clear();
+                bad.addAll(changed);
+            } else return; // a renamed class that cannot be analysed is still more useful than an unreadable name
+        }
+        o.undone += bad.size();
+        o.changed += Math.max(0, changed.size() - bad.size());
+    }
+
+    /** Every method can be walked from start to end without running out of stack or code. */
+    static boolean sound(byte[] b) {
+        try {
+            ClassNode cn = new ClassNode();
+            new ClassReader(b).accept(cn, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+            for (MethodNode m : cn.methods) {
+                if (m.instructions.size() == 0 || m.instructions.size() > 40_000) continue;
+                new Analyzer<>(new BasicInterpreter()).analyze(cn.name, m);
+            }
+            return true;
+        } catch (Exception | StackOverflowError e) {
+            return false;
+        }
+    }
+
+    /** "owner name+desc" of every member of the archive that is used but declared nowhere along its super types. */
+    private static Set<String> dangling(Map<String, byte[]> entries) {
+        Map<String, Set<String>> members = new HashMap<>();
+        Map<String, List<String>> parents = new HashMap<>();
+        List<String[]> uses = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+            if (!JarContents.isClass(e.getKey())) continue;
+            try {
+                ClassNode cn = new ClassNode();
+                new ClassReader(e.getValue()).accept(cn, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+                Set<String> own = new HashSet<>();
+                for (MethodNode m : cn.methods) own.add(m.name + m.desc);
+                for (FieldNode f : cn.fields) own.add(f.name + " " + f.desc);
+                members.put(cn.name, own);
+                List<String> up = new ArrayList<>(cn.interfaces);
+                if (cn.superName != null) up.add(cn.superName);
+                parents.put(cn.name, up);
+                for (MethodNode m : cn.methods)
+                    for (AbstractInsnNode in : m.instructions) {
+                        if (in instanceof MethodInsnNode i) uses.add(new String[]{i.owner, i.name + i.desc});
+                        else if (in instanceof FieldInsnNode i) uses.add(new String[]{i.owner, i.name + " " + i.desc});
+                        else if (in instanceof InvokeDynamicInsnNode d) {
+                            uses.add(new String[]{d.bsm.getOwner(), d.bsm.getName() + d.bsm.getDesc()});
+                            for (Object a : d.bsmArgs) if (a instanceof org.objectweb.asm.Handle h) uses.add(new String[]{h.getOwner(), h.getName() + (h.getTag() <= Opcodes.H_PUTSTATIC ? " " : "") + h.getDesc()});
+                        }
+                    }
+            } catch (RuntimeException ignored) {}
+        }
+        Set<String> r = new HashSet<>();
+        for (String[] u : uses) if (members.containsKey(u[0]) && !declares(u[0], u[1], members, parents)) r.add(u[0] + " " + u[1]);
+        return r;
+    }
+
+    private static boolean declares(String owner, String member, Map<String, Set<String>> members, Map<String, List<String>> parents) {
+        Deque<String> q = new ArrayDeque<>(List.of(owner));
+        Set<String> seen = new HashSet<>();
+        while (!q.isEmpty()) {
+            String c = q.poll();
+            if (!seen.add(c)) continue;
+            Set<String> own = members.get(c);
+            if (own == null) { if (!c.equals("java/lang/Object")) return true; continue; } // may come from outside the archive
+            if (own.contains(member)) return true;
+            q.addAll(parents.get(c));
+        }
+        // methods of Object can be called on interfaces too
+        for (java.lang.reflect.Method m : Object.class.getDeclaredMethods()) if ((m.getName() + Type.getMethodDescriptor(m)).equals(member)) return true;
+        return false;
+    }
+
+    /**
+     * An archive that carries its real classes encrypted inside a resource and defines them at run time. Opening it needs
+     * the protector's key code to run, which this program never does, so it is said plainly instead of reporting success.
+     */
+    static String closedVault(Map<String, byte[]> entries) {
+        boolean defines = false, ciphers = false;
+        int classes = 0;
+        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+            if (!JarContents.isClass(e.getKey())) continue;
+            classes++;
+            if (classes > 40) return null;
+            ClassScan s = ClassScan.of(e.getValue());
+            defines |= s.utf8.contains("defineClass");
+            ciphers |= s.utf8.contains("javax/crypto/Cipher") || s.utf8.contains("java/security/MessageDigest");
+        }
+        if (!defines || !ciphers) return null;
+        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+            byte[] b = e.getValue();
+            if (e.getKey().endsWith(".class") || b.length < 2048) continue;
+            int[] n = new int[256];
+            for (byte x : b) n[x & 0xff]++;
+            double h = 0;
+            for (int c : n) if (c > 0) h -= (double) c / b.length * Math.log((double) c / b.length) / Math.log(2);
+            if (h > 7.7 && !(b[0] == 'P' && b[1] == 'K') && !(b[0] == (byte) 0x89 && b[1] == 'P')) return e.getKey();
+        }
+        return null;
+    }
+}

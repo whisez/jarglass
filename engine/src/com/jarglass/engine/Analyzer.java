@@ -256,6 +256,8 @@ public final class Analyzer {
                     n.modName = nr.modName;
                     n.version = nr.modVersion;
                     n.loader = nr.loader;
+                    if (r.namespace.equals("none") && !nr.namespace.equals("none") && !r.namespaceLabel.contains("iç içe"))
+                        r.namespaceLabel = nr.namespaceLabel + " — iç içe JAR'larda";
                 } catch (Exception ex) {
                     n.classes = 0;
                 }

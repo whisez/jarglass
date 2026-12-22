@@ -41,6 +41,8 @@ public final class DecompileJob {
         public boolean skipLibraries = false; // do not write sources for well-known bundled libraries
         public boolean deobfuscate = true;    // static deobfuscation passes (string pools, split initialisers, opaque predicates)
         public String cacheDir;
+        public List<String> deobfPasses;      // pass ids in the order to run them; null = all, default order
+        public int stallSeconds = 150;        // a decompiler that shows no progress for this long is abandoned
     }
 
     private static final class Unit {
@@ -58,6 +60,7 @@ public final class DecompileJob {
         int legacyMethods, cfrMethods, procyonMethods, jdMethods;
         int astPathMethods, lexerPathMethods; // provenance: which MethodSplicer path located/applied each repair
         final List<String> missing = new ArrayList<>();
+        CompileRepair.Report compile;   // null when the compiler was not asked
         int classes;
         int topLevel;
         Set<String> classNames;
@@ -81,9 +84,10 @@ public final class DecompileJob {
     private final AtomicInteger warnSent = new AtomicInteger();
     private final AtomicInteger decompiledCount = new AtomicInteger();
     private final AtomicInteger processedCount = new AtomicInteger();
-    private final Deobf.Stats deobfStats = new Deobf.Stats();
-    private final FlowClean.Stats flowStats = new FlowClean.Stats();
-    private final DeobfPipeline.Report pipelineReport = new DeobfPipeline.Report();
+    private final DeobfPasses.Totals totals = new DeobfPasses.Totals();
+    private final Deobf.Stats deobfStats = totals.strings;
+    private final FlowClean.Stats flowStats = totals.flow;
+    private final DeobfPipeline.Report pipelineReport = totals.pipeline;
     private long decompileTotal = 1;
     private int writeTotal; // top-level classes that will be written
     private long repairDeadline;
@@ -96,6 +100,9 @@ public final class DecompileJob {
     private MappingProvider provider;
     private String embeddedInfo;
     private Path tmp;
+    private int nestedCount;
+    /** Classes that cannot be read at all -> reason. */
+    private final Map<String, String> damaged = new TreeMap<>();
 
     public DecompileJob(Config cfg) {
         this.cfg = cfg;
@@ -108,6 +115,7 @@ public final class DecompileJob {
 
         Out.stage("read", "JAR okunuyor");
         JarContents mainJar = JarContents.read(input);
+        guard("Ana JAR", mainJar);
         Analyzer.Result analysis = Analyzer.analyze(mainJar, true);
         analysis.path = input.toString();
         Out.info(analysis.loaderLabel + " · " + analysis.classes + " sınıf · " + analysis.resources + " kaynak · isimler: " + analysis.namespaceLabel);
@@ -121,17 +129,18 @@ public final class DecompileJob {
         places.put("tmp", tmp.toString());
         Out.emit("output", places);
         try {
-            loadMappings(analysis);
-            matchEmbeddedMinecraft(mainJar, analysis);
-            prepareSourceFixes(mainJar);
-            if (cfg.deobfuscate) applySmartNames(mainJar);
-
             // ---- collect units
             List<Unit> units = new ArrayList<>();
             Unit main = newUnit("Ana JAR", null, mainJar, analysis, outRoot.resolve("src/main/java"), outRoot.resolve("src/main/resources"));
             units.add(main);
             addVersionedUnits(units, main, outRoot);
             if (cfg.nested) collectNested(units, mainJar, outRoot.resolve("nested"), 1);
+
+            // ---- names
+            loadMappings(namingSource(units));
+            matchEmbeddedMinecraft(mainJar, analysis);
+            prepareSourceFixes(units);
+            if (cfg.deobfuscate) applySmartNames(mainJar);
             for (Unit u : units) totalTopLevel += u.topLevel;
             Out.info(units.size() > 1 ? (units.size() + " arşiv işlenecek (" + (units.size() - 1) + " iç içe/sürümlü)") : "Tek arşiv işlenecek");
 
@@ -154,6 +163,8 @@ public final class DecompileJob {
             if (cfg.cfrFallback) {
                 Out.stage("fallback", "Hatalı metotlar onarılıyor (Vineflower 1.10 · CFR · Procyon)");
                 for (Unit u : units) rescue(u, units);
+                Out.stage("fallback", "Java derleyicisiyle denetleniyor");
+                for (Unit u : units) compileRepair(u, units);
             } else {
                 for (Unit u : units) collectFailures(u);
             }
@@ -197,6 +208,7 @@ public final class DecompileJob {
             done.put("methodsRepaired", methodsFixed);
             done.put("failed", failTotal);
             done.put("missing", missingTotal);
+            done.put("damaged", damaged.size());
             done.put("resources", resCount);
             done.put("mapping", mappingInfo);
             done.put("mcVersion", mcVersionUsed);
@@ -207,6 +219,19 @@ public final class DecompileJob {
             done.put("embedded", embeddedInfo);
             done.put("durationMs", dur);
             done.put("mainSrc", main.srcDir.toString());
+            Map<String, Object> cmp = new LinkedHashMap<>();
+            for (Unit u : units) if (u.compile != null && u.compile.skipped == null) {
+                cmp.merge("files", u.compile.files, (x, y) -> (Integer) x + (Integer) y);
+                cmp.merge("clean", u.compile.clean, (x, y) -> (Integer) x + (Integer) y);
+                cmp.merge("before", u.compile.cleanBefore, (x, y) -> (Integer) x + (Integer) y);
+                cmp.merge("compared", u.compile.compared, (x, y) -> (Integer) x + (Integer) y);
+                cmp.merge("different", u.compile.different, (x, y) -> (Integer) x + (Integer) y);
+                cmp.merge("unknown", u.compile.unknown, (x, y) -> (Integer) x + (Integer) y);
+            }
+            if (!cmp.isEmpty()) done.put("compile", cmp);
+            done.put("deobfPasses", totals.passes.values().stream().map(DeobfPasses.Outcome::toMap).toList());
+            done.put("closedVaults", totals.closedVaults);
+            done.put("hiddenCallsLeft", totals.calls.left);
             if (pipelineReport.hasActivity()) done.put("deobfPipeline", pipelineReport.toMap());
             if (!pipelineReport.securityFindings.isEmpty()) {
                 done.put("securityFindings", pipelineReport.securityFindings.stream().limit(100).map(f -> f.toMap()).toList());
@@ -271,16 +296,26 @@ public final class DecompileJob {
      * names (e.g. {@code ntf.native}) and packages that differ only by letter case (Nursultan vs nursultan, which
      * Windows merges into one folder) are renamed consistently in code and resources.
      */
-    private void prepareSourceFixes(JarContents jar) {
+    private void prepareSourceFixes(List<Unit> units) {
         Mappings probe = mappings != null ? mappings : new Mappings("Yok", "intermediary");
         Map<String, Integer> pkgCount = new TreeMap<>();
         boolean invalid = false;
-        for (String n : jar.entries.keySet()) {
-            if (!JarContents.isClass(n)) continue;
-            String mapped = probe.mapClassRaw(n.substring(0, n.length() - 6));
-            int slash = mapped.lastIndexOf('/');
-            pkgCount.merge(slash < 0 ? "" : mapped.substring(0, slash), 1, Integer::sum);
-            if (Mappings.needsFix(mapped)) invalid = true;
+        for (Unit u : units) {
+            Set<String> tops = new TreeSet<>();
+            for (String n : u.analysis.topLevelNames) tops.add(probe.mapClassRaw(n));
+            for (String n : u.jar.entries.keySet()) {
+                if (!JarContents.isClass(n)) continue;
+                String mapped = probe.mapClassRaw(n.substring(0, n.length() - 6));
+                int slash = mapped.lastIndexOf('/');
+                pkgCount.merge(slash < 0 ? "" : mapped.substring(0, slash), 1, Integer::sum);
+                if (Mappings.needsFix(mapped)) invalid = true;
+            }
+            fixFileNames(probe, tops, pkgCount.keySet());
+        }
+        if (!probe.classFixes.isEmpty()) {
+            invalid = true;
+            Out.info("Aynı dosyaya ya da pakete denk gelen, Windows'ta yasak veya çok uzun " + probe.classFixes.size() + " sınıf adı değiştirildi (ör. "
+                    + probe.classFixes.entrySet().stream().limit(3).map(e -> shortName(e.getKey()) + " → " + shortName(e.getValue())).toList() + ")");
         }
         Map<String, List<String>> byLower = new HashMap<>();
         for (String pkg : pkgCount.keySet()) byLower.computeIfAbsent(pkg.toLowerCase(Locale.ROOT), k -> new ArrayList<>()).add(pkg);
@@ -301,6 +336,90 @@ public final class DecompileJob {
             Out.info("Derlenebilir kaynak için " + packageRenames.size() + " paket yeniden adlandırıldı (ör. "
                     + packageRenames.entrySet().stream().limit(3).map(e -> e.getKey().replace('/', '.') + " → " + e.getValue().replace('/', '.')).toList() + ")");
         else Out.info("Geçersiz Java isimleri düzeltilecek (anahtar kelimeler, izin verilmeyen karakterler)");
+    }
+
+    private static String shortName(String s) {
+        String t = s.substring(s.lastIndexOf('/') + 1);
+        return t.length() > 40 ? t.substring(0, 40) + "…" : t;
+    }
+
+    /**
+     * A class needs a file of its own: "a" and "A" are one file on Windows, "CON" cannot exist there, 200 letters do
+     * not fit in a path, and Java does not accept a class called like a package next to it.
+     */
+    static void fixFileNames(Mappings m, Set<String> tops, Set<String> packages) {
+        Set<String> takenPackages = new HashSet<>();
+        for (String p : packages)
+            for (int i = p.length(); i > 0; i = p.lastIndexOf('/', i - 1)) takenPackages.add(p.substring(0, i));
+        Set<String> used = new HashSet<>();
+        for (String t : tops) used.add(t.toLowerCase(Locale.ROOT));
+        Set<String> seen = new HashSet<>();
+        for (String t : tops) {
+            String simple = t.substring(t.lastIndexOf('/') + 1), base = t;
+            if (simple.equals("package-info") || simple.equals("module-info")) continue;
+            if (simple.length() > 100) base = t.substring(0, t.length() - simple.length()) + simple.substring(0, 80) + "_" + Integer.toHexString(simple.hashCode());
+            else if (!SafePaths.segment(simple).equals(simple) && SafePaths.segment(simple).equals("_" + simple)) base = t + "_";
+            else if (takenPackages.contains(t)) base = t + "_";
+            boolean clash = !seen.add(t.toLowerCase(Locale.ROOT));
+            if (!clash && base.equals(t)) continue;
+            String name = base;
+            for (int n = 2; used.contains(name.toLowerCase(Locale.ROOT)) || takenPackages.contains(name); n++) name = base + "_" + n;
+            used.add(name.toLowerCase(Locale.ROOT));
+            m.classFixes.put(t, name);
+        }
+    }
+
+    /** Fabric API and similar bundles keep all their code in nested jars: the names to translate are only visible there. */
+    private Analyzer.Result namingSource(List<Unit> units) {
+        Analyzer.Result main = units.get(0).analysis;
+        if (!main.namespace.equals("none") && !main.namespace.equals("named")) return main;
+        for (Unit u : units) {
+            Analyzer.Result a = u.analysis;
+            if (a.namespace.equals("none") || a.namespace.equals("named")) continue;
+            if (a.mcVersion == null) { a.mcVersion = main.mcVersion; a.mcVersionRaw = main.mcVersionRaw; }
+            if (a.mcVersion == null)
+                for (Unit o : units) if (o.analysis.mcVersion != null) { a.mcVersion = o.analysis.mcVersion; a.mcVersionRaw = o.analysis.mcVersionRaw; break; }
+            Out.info("Minecraft isimleri iç içe JAR'da bulundu (" + u.label + ") → " + a.namespaceLabel);
+            return a;
+        }
+        return main;
+    }
+
+    /** Sets damaged classes aside and gives classes from a newer Java a version the decompilers know. */
+    private void guard(String label, JarContents jar) {
+        for (String n : jar.notes) warn(label + ": " + n);
+        List<String> bad = new ArrayList<>();
+        int newer = 0;
+        Set<String> names = new HashSet<>();
+        for (Iterator<Map.Entry<String, byte[]>> it = jar.entries.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, byte[]> e = it.next();
+            if (!e.getKey().endsWith(".class")) continue;
+            byte[] b = ClassGuard.knownVersion(e.getValue());
+            if (b != e.getValue()) { newer++; e.setValue(b); }
+            String why = ClassGuard.problem(b);
+            if (why == null) { names.add(e.getKey()); continue; }
+            it.remove();
+            damaged.put((label.equals("Ana JAR") ? "" : label + "!") + e.getKey(), why);
+            bad.add(e.getKey() + " (" + why + ")");
+        }
+        if (newer > 0) warn(label + ": " + newer + " sınıf bilinenden yeni bir Java sürümüyle derlenmiş; bilinen en yeni sürüm gibi okunuyor");
+        if (!bad.isEmpty()) warn(label + ": " + bad.size() + " bozuk sınıf ayrıldı, diğerleri işleniyor (" + String.join(", ", bad.subList(0, Math.min(4, bad.size()))) + (bad.size() > 4 ? ", …" : "") + ")");
+        // nested classes whose outer class is missing would be dropped silently
+        int orphans = 0;
+        for (String n : names) {
+            if (n.startsWith("META-INF/versions/")) continue;
+            String cn = n.substring(0, n.length() - 6);
+            int d = cn.lastIndexOf('$');
+            if (d <= cn.lastIndexOf('/') + 1) continue;
+            boolean outer = false;
+            for (; d > cn.lastIndexOf('/') + 1; d = cn.lastIndexOf('$', d - 1)) if (names.contains(cn.substring(0, d) + ".class")) { outer = true; break; }
+            if (outer) continue;
+            try {
+                jar.entries.put(n, ClassGuard.detach(jar.entries.get(n)));
+                orphans++;
+            } catch (RuntimeException ignored) {}
+        }
+        if (orphans > 0) warn(label + ": dış sınıfı eksik " + orphans + " iç sınıf kendi dosyasına yazılıyor");
     }
 
     /** Names obfuscated fields after what they hold (setting labels, cast types). */
@@ -510,7 +629,9 @@ public final class DecompileJob {
             if (!JarContents.isNestedJar(e.getKey())) continue;
             String name = e.getKey().substring(e.getKey().lastIndexOf('/') + 1);
             try {
+                if (++nestedCount > 2000) { warn("2000'den fazla iç içe JAR var; gerisi atlandı"); return; }
                 JarContents nj = JarContents.read(name, e.getValue());
+                guard(name, nj);
                 Analyzer.Result a = Analyzer.analyze(nj, false);
                 String folder = SafePaths.segment(name.replaceAll("(?i)\\.jar$", ""));
                 Path root = base.resolve(folder);
@@ -532,55 +653,22 @@ public final class DecompileJob {
         int idx = 0;
         for (Unit u : units) {
             JarRemapper remapper = mappings != null ? new JarRemapper(mappings, u.analysis.refmap) : null;
-            Set<String> externalPools = new HashSet<>();
             if (cfg.deobfuscate && !(cfg.skipLibraries && u.archivePath != null)) {
-                try {
-                    Devirt.Stats ds = new Devirt.Stats();
-                    Devirt.apply(u.jar.entries, ds);
-                    if (ds.methods + ds.failed > 0)
-                        Out.ok("Sanal makine koruması (Radon VM) çözüldü: " + ds.methods + " metot gerçek bytecode'a döndürüldü"
-                                + (ds.failed > 0 ? ", " + ds.failed + " metot çevrilemedi" : ""));
-                } catch (Throwable t) {
-                    warn("Sanal makine çözücü atlandı: " + t);
+                String vault = DeobfPasses.closedVault(u.jar.entries);
+                if (vault != null) {
+                    totals.closedVaults.add(u.label + ": " + vault);
+                    warn(u.label + ": asıl sınıflar şifreli bir kasanın içinde (" + vault + ") ve açılamadı. Anahtar koruma kodu çalışınca oluşuyor; JarGlass jar kodunu çalıştırmaz. Çıktıda yalnız açıcı sınıflar var");
                 }
-                Out.stage("remap", "Gelişmiş bytecode deobfuscation çalıştırılıyor (ZKM · Allatori · CFG · Unicode)");
-                try {
-                    DeobfPipeline.Report pr = DeobfPipeline.run(u.jar.entries);
-                    pipelineReport.mergeFrom(pr);
-                    if (!pr.classRenames.isEmpty()) {
-                        Set<String> updatedTop = new LinkedHashSet<>();
-                        for (String n : u.analysis.topLevelNames) {
-                            updatedTop.add(pr.classRenames.getOrDefault(n, n));
-                        }
-                        u.analysis.topLevelNames.clear();
-                        u.analysis.topLevelNames.addAll(updatedTop);
-                        u.classNames = null;
-                    }
-                } catch (Throwable t) {
-                    warn("Gelişmiş deobfuscation motoru atlandı: " + t);
-                }
-                Out.stage("remap", "Akış karıştırması temizleniyor");
-                try {
-                    FlowClean.apply(u.jar.entries, flowStats);
-                } catch (Throwable t) {
-                    warn("Akış temizleyici atlandı: " + t);
-                }
-                Out.stage("remap", "Şifreli metinler çözülüyor");
-                try {
-                    StringDecrypt.apply(u.jar.entries, deobfStats);
-                } catch (Throwable t) {
-                    warn("Metin çözücü atlandı: " + t);
-                }
-                try {
-                    FlowClean.strip(u.jar.entries, flowStats);
-                } catch (Throwable t) {
-                    warn("Artık temizleyici atlandı: " + t);
+                Map<String, String> classRenames = DeobfPasses.run(u.jar.entries, cfg.deobfPasses, totals);
+                if (!classRenames.isEmpty()) {
+                    Set<String> updatedTop = new LinkedHashSet<>();
+                    for (String n : u.analysis.topLevelNames) updatedTop.add(classRenames.getOrDefault(n, n));
+                    u.analysis.topLevelNames.clear();
+                    u.analysis.topLevelNames.addAll(updatedTop);
+                    u.classNames = null;
                 }
                 Out.stage("remap", mappings != null ? "Minecraft isimleri çözülüyor" : "Sınıflar hazırlanıyor");
             }
-            if (cfg.deobfuscate)
-                for (Map.Entry<String, byte[]> e : u.jar.entries.entrySet())
-                    if (JarContents.isClass(e.getKey())) try { Deobf.collectExternalFieldRefs(e.getValue(), externalPools); } catch (Throwable ignored) {}
             Path out = tmp.resolve("u" + (idx++) + ".jar");
             try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(out))) {
                 zos.setLevel(1);
@@ -596,13 +684,6 @@ public final class DecompileJob {
                         if (!mapped.equals(cn)) n = mapped + ".class";
                     }
                     byte[] b = e.getValue();
-                    if (cfg.deobfuscate) {
-                        try {
-                            b = Deobf.apply(b, externalPools, deobfStats);
-                        } catch (Throwable t) {
-                            b = e.getValue();
-                        }
-                    }
                     try {
                         b = Hygiene.fix(b);
                     } catch (Throwable t) {
@@ -661,6 +742,14 @@ public final class DecompileJob {
                     pipelineReport.deadClinitsRemoved, pipelineReport.deadDesBlocksBypassed,
                     pipelineReport.unicodeClassesRenamed, pipelineReport.unicodeMethodsRenamed, pipelineReport.unicodeFieldsRenamed));
         }
+        if (totals.vm.methods + totals.vm.failed > 0)
+            Out.ok("Sanal makine koruması (Radon VM) çözüldü: " + totals.vm.methods + " metot gerçek bytecode'a döndürüldü"
+                    + (totals.vm.failed > 0 ? ", " + totals.vm.failed + " metot çevrilemedi" : ""));
+        if (totals.calls.resolved + totals.calls.left > 0)
+            (totals.calls.left > 0 ? (java.util.function.Consumer<String>) this::warn : (java.util.function.Consumer<String>) Out::ok)
+                    .accept("Gizlenmiş çağrılar: " + totals.calls.resolved + " çağrı geri kondu" + (totals.calls.left > 0 ? ", " + totals.calls.left + " çağrı çözülemedi" : ""));
+        for (DeobfPasses.Outcome o : totals.passes.values())
+            if (o.undone > 0) warn(o.label + ": " + o.undone + " sınıfta sonuç doğrulanamadı, bu sınıflar adımdan önceki haline döndürüldü");
         if (flowStats.fakeHandlers + flowStats.opaque + flowStats.methodsRemoved + flowStats.fieldsRemoved + flowStats.lambdas > 0)
             Out.ok("Akış temizliği: " + flowStats.fakeHandlers + " sahte try/catch, " + flowStats.opaque + " sahte koşul, "
                     + flowStats.methodsRemoved + " koruma yardımcısı, " + flowStats.fieldsRemoved + " artık alan ("
@@ -794,7 +883,8 @@ public final class DecompileJob {
                     runVineflower(bj, with(libs, bctx), "tiny", new Saver(u, true), new Logger(u.label, true));
             }
         } catch (Throwable t) {
-            warn("Vineflower " + u.label + " üzerinde durdu: " + t);
+            warn("Vineflower " + u.label + " üzerinde durdu: " + reason(t));
+            isolate(u, libs, work);
         }
         // Vineflower's "tiny" variable renamer throws on parameters it cannot type and the whole method is lost.
         // Those classes are decompiled again with the robust "jad" naming.
@@ -814,13 +904,74 @@ public final class DecompileJob {
         decompileProgress(null);
     }
 
+    private static String reason(Throwable t) {
+        return t instanceof StackOverflowError ? "iç içe geçmiş kod yığını taşırdı" : t instanceof java.util.concurrent.TimeoutException ? t.getMessage() : t.toString();
+    }
+
+    /** One class stopped the whole run: the classes that are still missing are tried in ever smaller groups, so only the culprit is lost. */
+    private void isolate(Unit u, List<File> libs, Path work) {
+        List<String> left = new ArrayList<>();
+        for (String g : u.allGroups) if (!u.skipGroups.contains(g) && !u.saved.containsKey(g)) left.add(g);
+        if (left.isEmpty()) return;
+        Collections.sort(left);
+        Out.info(u.label + ": yazılamayan " + left.size() + " sınıf küçük gruplar halinde yeniden deneniyor");
+        Deque<List<String>> todo = new ArrayDeque<>();
+        todo.add(left);
+        long deadline = System.currentTimeMillis() + 60_000L + left.size() * 400L;
+        for (int run = 0; !todo.isEmpty() && run < 60 && System.currentTimeMillis() < deadline; run++) {
+            List<String> part = todo.poll();
+            try {
+                Path subset = work.resolve("part" + run + ".jar"), context = work.resolve("part" + run + "-ctx.jar");
+                if (JarSubset.split(u.remappedJar, part, subset, context) > 0)
+                    runVineflower(subset, with(libs, context), u.noLvtGroups.isEmpty() ? null : "tiny", new Saver(u, true), new Logger(u.label, false));
+            } catch (Throwable t) {
+                part = part.stream().filter(n -> !u.saved.containsKey(n)).toList();
+                if (part.size() < 2) { if (!part.isEmpty()) warn("Vineflower şu sınıfta takıldı: " + part.get(0) + " (" + reason(t) + ")"); continue; }
+                todo.add(part.subList(0, part.size() / 2));
+                todo.add(part.subList(part.size() / 2, part.size()));
+            }
+        }
+    }
+
     private static List<File> with(List<File> libs, Path extra) {
         List<File> l = new ArrayList<>(libs);
         l.add(extra.toFile());
         return l;
     }
 
-    private void runVineflower(Path input, List<File> libs, String renamer, IResultSaver saver, IFernflowerLogger logger) {
+    /** Last sign of life of the running Vineflower. */
+    private volatile long lastActivity;
+
+    /**
+     * Runs Vineflower on a thread of its own and lets go of it when it shows no sign of life for too long: its own
+     * per-method limit only works between two steps, a loop inside one step would otherwise hold the job forever.
+     */
+    private void runVineflower(Path input, List<File> libs, String renamer, Saver saver, IFernflowerLogger logger) throws Exception {
+        Throwable[] failure = new Throwable[1];
+        Thread t = new Thread(null, () -> {
+            try {
+                vineflower(input, libs, renamer, saver, logger);
+            } catch (Throwable e) {
+                failure[0] = e;
+            }
+        }, "vineflower", 256L << 20);
+        t.setDaemon(true);
+        lastActivity = System.currentTimeMillis();
+        t.start();
+        long limit = Math.max(20, cfg.stallSeconds) * 1000L;
+        while (true) {
+            t.join(400);
+            if (!t.isAlive()) break;
+            if (System.currentTimeMillis() - lastActivity < limit) continue;
+            saver.closed = true; // whatever it still writes no longer counts
+            t.interrupt();
+            throw new java.util.concurrent.TimeoutException(limit / 1000 + " sn boyunca ilerleme olmadı, bırakıldı");
+        }
+        if (failure[0] instanceof Exception e) throw e;
+        if (failure[0] instanceof Error e) throw e;
+    }
+
+    private void vineflower(Path input, List<File> libs, String renamer, IResultSaver saver, IFernflowerLogger logger) {
         int cpus = Math.max(1, Runtime.getRuntime().availableProcessors());
         long jarSize = 0L;
         try { jarSize = Files.size(input); } catch (IOException ignored) {}
@@ -894,6 +1045,7 @@ public final class DecompileJob {
     private final class Saver implements IResultSaver {
         private final Unit u;
         private final boolean count;
+        volatile boolean closed;
 
         Saver(Unit u, boolean count) {
             this.u = u;
@@ -901,7 +1053,8 @@ public final class DecompileJob {
         }
 
         private void write(String qualifiedName, String entryName, String content) {
-            if (content == null) return;
+            lastActivity = System.currentTimeMillis();
+            if (content == null || closed) return;
             String rel = entryName;
             if (rel == null || rel.isEmpty()) rel = qualifiedName + ".java";
             if (rel.endsWith(".class")) rel = rel.substring(0, rel.length() - 6) + ".java";
@@ -948,8 +1101,14 @@ public final class DecompileJob {
         }
 
         // called once per class while Vineflower is still analysing (before anything is written)
+        @Override public void startMethod(String name) { lastActivity = System.currentTimeMillis(); }
+        @Override public void startReadingClass(String name) { lastActivity = System.currentTimeMillis(); }
+        @Override public void startProcessingClass(String name) { lastActivity = System.currentTimeMillis(); }
+        @Override public void startWriteClass(String name) { lastActivity = System.currentTimeMillis(); }
+
         @Override
         public void startClass(String className) {
+            lastActivity = System.currentTimeMillis();
             if (count) {
                 processedCount.incrementAndGet();
                 decompileProgress(className);
@@ -1143,7 +1302,7 @@ public final class DecompileJob {
                 warn("JD-Core onarımı atlandı: " + e);
             }
         }
-        Out.progress("fallback", 3000, 3000, null);
+        Out.repair(3, 0, 0, "javac");
         if (System.currentTimeMillis() > repairDeadline) warn("Onarım süre sınırına (" + repairBudgetMinutes + " dk) ulaştı; kalan metotlar bytecode olarak bırakıldı");
         u.cfrReplaced.addAll(repaired);
         u.stillFailing.addAll(failing.keySet());
@@ -1157,6 +1316,38 @@ public final class DecompileJob {
             int left = failing.values().stream().mapToInt(MethodSplicer::countVfFailures).sum();
             Out.warn(u.label + ": " + left + " metot hiçbir decompiler ile çözülemedi (bytecode yorum olarak eklendi)");
         }
+    }
+
+    /** Lets javac judge the sources and takes rejected methods from another decompiler where that one is accepted. */
+    private void compileRepair(Unit u, List<Unit> all) {
+        if (u.saved.isEmpty() || u.remappedJar == null || cfg.kotlin) return;
+        List<Path> libs = libsFor(u, all);
+        List<Path> cp = new ArrayList<>(List.of(u.remappedJar));
+        cp.addAll(libs);
+        int threads = cfg.threads > 0 ? cfg.threads : Math.max(1, Runtime.getRuntime().availableProcessors());
+        long deadline = System.currentTimeMillis() + Math.min(cfg.repairMinutes * 60_000L, 40_000L + u.saved.size() * 60L);
+        Map<String, CompileRepair.Donor> donors = new LinkedHashMap<>();
+        donors.put("CFR", (names, end) -> CfrFallback.decompileParallel(u.remappedJar, names, libs, threads, end));
+        donors.put("Procyon", (names, end) -> ProcyonFallback.decompile(u.remappedJar, names, libs, threads, end));
+        Path legacy = LegacyVineflower.locate();
+        if (legacy != null) donors.put("Vineflower 1.10", (names, end) -> LegacyVineflower.decompile(legacy, u.remappedJar, names, libs,
+                tmp.resolve("legacy2-" + Integer.toHexString(System.identityHashCode(u))), threads, noLvt(u), end));
+        donors.put("JD-Core", (names, end) -> JdCoreFallback.decompile(u.remappedJar, names, libs, threads, end));
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(u.remappedJar.toFile())) {
+            u.compile = new CompileRepair(cp, n -> {
+                java.util.zip.ZipEntry e = zf.getEntry(n + ".class");
+                if (e == null) return null;
+                try (InputStream in = zf.getInputStream(e)) { return in.readAllBytes(); } catch (IOException x) { return null; }
+            }, threads, deadline).run(u.saved, donors, 20_000);
+        } catch (Throwable t) {
+            warn(u.label + ": derleyici denetimi yapılamadı: " + t);
+            return;
+        }
+        CompileRepair.Report r = u.compile;
+        if (r.skipped != null) { Out.info(u.label + ": derleyici denetimi atlandı (" + r.skipped + ")"); return; }
+        Out.ok(u.label + ": derlenen dosya " + r.cleanBefore + " → " + r.clean + " / " + r.files + (r.unknown > 0 ? " (" + r.unknown + " dosya eksik kütüphane yüzünden ölçülemedi)" : "")
+                + " · " + r.edits + " küçük düzeltme, " + r.methods + " metot ve " + r.wholeFiles + " dosya başka decompiler'dan alındı · asıl koddan farklı metot " + r.differentBefore + " → " + r.different + " / " + r.compared);
+        u.stillFailing.removeIf(n -> { try { return MethodSplicer.countVfFailures(Files.readString(u.saved.get(n))) == 0; } catch (Exception e) { return false; } });
     }
 
     /** Records which MethodSplicer path (JavaParser AST, or the line-based lexer fallback) applied a repair. */
@@ -1374,6 +1565,13 @@ public final class DecompileJob {
                 }
             }
         }
+        if (!totals.closedVaults.isEmpty()) list(r, "Açılamayan şifreli kasalar", totals.closedVaults);
+        if (totals.passes.values().stream().anyMatch(o -> o.changed + o.undone > 0 || o.error != null)) {
+            r.append("\n## Deobfuscation adımları\n\n| Adım | Değişen sınıf | Geri alınan | Süre |\n|---|---|---|---|\n");
+            for (DeobfPasses.Outcome o : totals.passes.values())
+                r.append("| ").append(o.label).append(" | ").append(o.changed).append(" | ").append(o.undone).append(o.error != null ? " (adım hata verdi)" : "")
+                        .append(" | ").append(String.format(Locale.ROOT, "%.1f sn", o.ms / 1000.0)).append(" |\n");
+        }
         r.append("\n## Arşivler\n\n");
         for (Unit u : units) {
             r.append("- **").append(u.label).append("** — ").append(u.saved.size()).append(" dosya → `")
@@ -1385,11 +1583,18 @@ public final class DecompileJob {
             r.append('\n');
         }
         for (Unit u : units) {
+            if (u.compile != null && !u.compile.choices.isEmpty())
+                list(r, u.label + " — başka decompiler'ın seçildiği ya da düzeltilen yerler", u.compile.choices.entrySet().stream().map(e -> e.getKey() + " — " + String.join("; ", e.getValue())).toList());
+            if (u.compile != null && !u.compile.odd.isEmpty())
+                list(r, u.label + " — derlenen ama asıl bytecode'dan farklı görünen metotlar (elle bakın)", u.compile.odd.entrySet().stream().map(e -> e.getKey() + " — " + e.getValue().replace('`', '\'')).toList());
+            if (u.compile != null && !u.compile.firstError.isEmpty())
+                list(r, u.label + " — derleyicinin hâlâ hata bulduğu sınıflar", u.compile.firstError.entrySet().stream().map(e -> e.getKey() + " — " + e.getValue()).toList());
             if (!u.cfrReplaced.isEmpty()) list(r, u.label + " — ikinci decompiler ile onarılan sınıflar", u.cfrReplaced);
             if (!u.wholeClass.isEmpty()) list(r, u.label + " — tamamen ikinci decompiler ile çıkarılan sınıflar", u.wholeClass);
             if (!u.stillFailing.isEmpty()) list(r, u.label + " — hiçbir decompiler'ın tam çözemediği metot içeren sınıflar (bytecode yorumda)", u.stillFailing);
             if (!u.missing.isEmpty()) list(r, u.label + " — çıkarılamayan sınıflar", u.missing);
         }
+        if (!damaged.isEmpty()) list(r, "Bozuk olduğu için okunamayan sınıflar", new ArrayList<>(damaged.entrySet().stream().map(e -> e.getKey() + " — " + e.getValue()).toList()));
         if (!unmapped.isEmpty()) list(r, "Eşlenemeyen isimler", new ArrayList<>(new TreeSet<>(unmapped)));
         if (!warnings.isEmpty()) list(r, "Uyarılar", warnings);
         Files.writeString(outRoot.resolve("DECOMPILE_REPORT.md"), r.toString(), StandardCharsets.UTF_8);
@@ -1475,8 +1680,8 @@ public final class DecompileJob {
         r.append("# JarGlass Kalite Raporu\n\n");
         r.append("Bu rapor gerçek bir Java ayrıştırıcısıyla (JavaParser) üretilen, açıklanabilir bir kalite ölçümüdür. ")
                 .append("Skor hiçbir zaman gerçek dışı %100 göstermez; her bileşen bu çalıştırmada ölçülen gerçek sayılardan hesaplanır.\n\n")
-                .append("**Not:** Bu doğrulama yalnızca kaynağın *sözdizimsel olarak geçerli Java* olduğunu kanıtlar. ")
-                .append("Derleme (classpath) kontrolü bu sürümde yapılmaz; dolayısıyla \"derlenebilir\" veya \"orijinaliyle davranışsal olarak eşdeğer\" iddiası yapılmaz.\n\n");
+                .append("**Not:** \"Derlenen dosya\" her dosyanın asıl sınıflara karşı Java derleyicisinden (javac) geçtiğini gösterir. ")
+                .append("Derlenmek, kodun asıl sınıfla aynı davrandığını kanıtlamaz; böyle bir iddia yapılmaz.\n\n");
 
         int totalExpected = 0, totalMissing = 0, totalFixed = 0, totalRemaining = 0, totalInvalid = 0, totalDup = 0, totalClasses = 0;
         double weightedScore = 0;
@@ -1496,6 +1701,12 @@ public final class DecompileJob {
         r.append("| Bileşen | Değer |\n|---|---|\n");
         row(r, "Sınıf kurtarma", (totalExpected - totalMissing) + " / " + totalExpected + " (eksik: " + totalMissing + ")");
         row(r, "Metot kurtarma (donor ile onarılan)", totalFixed + " / " + (totalFixed + totalRemaining) + " (çözülemeyen: " + totalRemaining + ")");
+        int cf = 0, cc = 0, cb = 0, cu = 0;
+        for (Unit u : units) if (u.compile != null && u.compile.skipped == null) { cf += u.compile.files; cc += u.compile.clean; cb += u.compile.cleanBefore; cu += u.compile.unknown; }
+        if (cf > 0) row(r, "Derlenen dosya", cc + " / " + cf + " (onarımdan önce: " + cb + (cu > 0 ? "; " + cu + " dosya eksik kütüphane yüzünden ölçülemedi" : "") + ")");
+        int mc = 0, md = 0;
+        for (Unit u : units) if (u.compile != null) { mc += u.compile.compared; md += u.compile.different; }
+        if (mc > 0) row(r, "Asıl bytecode ile aynı işi yapan metot", (mc - md) + " / " + mc + " (çağrı, sabit ve akış sırası karşılaştırıldı)");
         row(r, "Sözdizimi geçerli dosya", (totalClasses - totalInvalid) + " / " + totalClasses);
         int astRepairs = units.stream().mapToInt(u -> u.astPathMethods).sum();
         int lexerRepairs = units.stream().mapToInt(u -> u.lexerPathMethods).sum();
@@ -1605,7 +1816,8 @@ public final class DecompileJob {
             }
         });
         String top = dir.getFileName().toString();
-        try (OutputStream os = Files.newOutputStream(zip); ZipOutputStream z = new ZipOutputStream(os)) {
+        try (OutputStream os = new java.io.BufferedOutputStream(Files.newOutputStream(zip), 1 << 16); ZipOutputStream z = new ZipOutputStream(os)) {
+            z.setLevel(3);
             int i = 0;
             for (Path f : files) {
                 z.putNextEntry(new ZipEntry(top + "/" + dir.relativize(f).toString().replace('\\', '/')));

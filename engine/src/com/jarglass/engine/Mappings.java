@@ -64,6 +64,8 @@ public final class Mappings {
             "false", "null", "var", "record", "yield", "sealed", "permits", "_");
     /** Packages renamed so the source is compilable: case-insensitive clashes, keywords ("ntf/native" -> "ntf/native_"). */
     public final Map<String, String> packageFixes = new ConcurrentHashMap<>();
+    /** Top-level classes (as {@link #mapClassRaw} names them) that need another name to live in a file of their own. */
+    public final Map<String, String> classFixes = new ConcurrentHashMap<>();
     private final Map<String, String> classFixCache = new ConcurrentHashMap<>();
 
     /** A name javac accepts: keywords get a trailing underscore, illegal characters become '_'. */
@@ -94,6 +96,13 @@ public final class Mappings {
         if (n == null || n.startsWith("java/") || n.startsWith("[")) return n;
         String cached = classFixCache.get(n);
         if (cached != null) return cached;
+        String asked = n;
+        if (!classFixes.isEmpty()) {
+            String whole = classFixes.get(n);
+            int cut = n.indexOf('$', n.lastIndexOf('/') + 2);
+            if (whole != null) n = whole;
+            else if (cut > 0 && (whole = classFixes.get(n.substring(0, cut))) != null) n = whole + n.substring(cut);
+        }
         int slash = n.lastIndexOf('/');
         String pkg = slash < 0 ? "" : n.substring(0, slash), simple = n.substring(slash + 1);
         String fp = packageFixes.get(pkg);
@@ -109,7 +118,7 @@ public final class Mappings {
             b.append(keep ? p : ident(p));
         }
         String r = b.toString();
-        classFixCache.put(n, r);
+        classFixCache.put(asked, r);
         return r;
     }
 

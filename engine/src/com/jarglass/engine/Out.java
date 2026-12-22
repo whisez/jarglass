@@ -62,10 +62,13 @@ public final class Out {
         lastProgress = 0;
     }
 
-    /** Progress of the repair stage: three donors, each owning a third of the bar. */
-    public static void repair(int donor, int done, int total, String label) {
+    private static long repairReached;
+
+    /** Progress of the repair stage: three donors and the compiler, each owning a quarter of the bar. It never runs backwards. */
+    public static synchronized void repair(int donor, int done, int total, String label) {
         long d = donor * 1000L + (total > 0 ? Math.min(1000L, done * 1000L / total) : 0);
-        progress("fallback", d, 3000, total > 0 ? label + " · " + Math.min(done, total) + "/" + total : label);
+        repairReached = d = Math.max(repairReached, d);
+        progress("fallback", d, 4000, total > 0 ? label + " · " + Math.min(done, total) + "/" + total : label);
     }
 
     /** Throttled progress event (always emitted when done == total). */

@@ -53,6 +53,7 @@ final class Deobf {
                     continue;
                 MethodNode target = method(cn, mi.name, mi.desc);
                 if (target == null || target == clinit || (target.access & Opcodes.ACC_STATIC) == 0 || target.instructions.size() == 0) continue;
+                if (!splitPart(target)) continue;
                 if (callCount(cn, mi.name, mi.desc) != 1 || calls(target, cn.name, mi.name, mi.desc)) continue;
                 inline(clinit, mi, target);
                 cn.methods.remove(target);
@@ -62,6 +63,20 @@ final class Deobf {
             if (!changed) break;
         }
         return any;
+    }
+
+    /**
+     * A piece an obfuscator cut out of the initialiser, not a method somebody wrote: only this class can reach it (a
+     * call from another class or a method handle would be left without a target), and either it is marked synthetic
+     * or it has a name no person would choose.
+     */
+    private static boolean splitPart(MethodNode m) {
+        if ((m.access & Opcodes.ACC_PRIVATE) == 0 || m.visibleAnnotations != null || m.invisibleAnnotations != null) return false;
+        if ((m.access & Opcodes.ACC_SYNTHETIC) != 0 || m.name.length() <= 2) return true;
+        if (m.name.startsWith("static_") || m.name.contains("clinit") || m.name.contains("$")) return true;
+        int plain = 0;
+        for (int i = 0; i < m.name.length(); i++) if (Character.isLowerCase(m.name.charAt(i)) && m.name.charAt(i) < 128) plain++;
+        return m.name.matches("[Il1O0o_]+") || plain * 2 < m.name.length() || m.name.chars().filter(Character::isDigit).count() * 3 > m.name.length();
     }
 
     private static void inline(MethodNode into, MethodInsnNode call, MethodNode target) {
@@ -92,7 +107,9 @@ final class Deobf {
         for (MethodNode m : cn.methods)
             for (AbstractInsnNode in : m.instructions)
                 if (in instanceof MethodInsnNode mi && mi.owner.equals(cn.name) && mi.name.equals(name) && mi.desc.equals(desc)) n++;
-                else if (in instanceof InvokeDynamicInsnNode) n += 0;
+                else if (in instanceof InvokeDynamicInsnNode d) {
+                    for (Object a : d.bsmArgs) if (a instanceof Handle h && h.getOwner().equals(cn.name) && h.getName().equals(name) && h.getDesc().equals(desc)) n += 2;
+                }
         return n;
     }
 

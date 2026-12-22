@@ -18,7 +18,11 @@ import java.util.zip.Inflater;
 final class LenientZip {
     private LenientZip() {}
 
-    static Map<String, byte[]> read(byte[] b) throws IOException {
+    /** @param truncated the end of the file, where the table of contents belongs, is missing */
+    record Result(Map<String, byte[]> entries, boolean truncated) {}
+
+    static Result read(byte[] b) throws IOException {
+        long[] room = {JarContents.MAX_TOTAL};
         ByteBuffer buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
         int eocd = -1;
         for (int i = b.length - 22; i >= Math.max(0, b.length - 65_557); i--) {
@@ -47,44 +51,48 @@ final class LenientZip {
                     next = scan;
                 }
                 p = next;
-                byte[] data = entry(b, buf, (int) local, method, csize, usize);
+                byte[] data = entry(b, buf, (int) local, method, csize, usize, room);
                 put(out, name, data);
             }
         }
-        if (out.isEmpty()) scanLocalHeaders(b, buf, out);
+        if (out.isEmpty()) scanLocalHeaders(b, buf, out, room);
         if (out.isEmpty()) throw new IOException("ZIP yapısı okunamadı");
-        return out;
+        return new Result(out, eocd < 0);
     }
 
-    private static byte[] entry(byte[] b, ByteBuffer buf, int local, int method, long csize, long usize) {
+    private static byte[] entry(byte[] b, ByteBuffer buf, int local, int method, long csize, long usize, long[] room) {
         if (local < 0 || local + 30 > b.length || buf.getInt(local) != 0x04034b50) return null;
         int start = local + 30 + (buf.getShort(local + 26) & 0xffff) + (buf.getShort(local + 28) & 0xffff);
         if (start > b.length) return null;
         int len = (int) Math.min(csize, b.length - start);
         try {
             if (method == 0) return java.util.Arrays.copyOfRange(b, start, start + len);
-            return inflate(b, start, csize > 0 ? len : b.length - start, usize);
+            return inflate(b, start, csize > 0 ? len : b.length - start, usize, room);
         } catch (Exception e) {
             return null;
         }
     }
 
-    private static byte[] inflate(byte[] b, int off, int len, long expected) throws Exception {
+    private static byte[] inflate(byte[] b, int off, int len, long expected, long[] room) throws Exception {
         Inflater inf = new Inflater(true);
         inf.setInput(b, off, len);
         ByteArrayOutputStream out = new ByteArrayOutputStream(expected > 0 && expected < 64_000_000 ? (int) expected : 8192);
         byte[] tmp = new byte[16384];
-        while (!inf.finished()) {
-            int n = inf.inflate(tmp);
-            if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break;
-            out.write(tmp, 0, n);
+        try {
+            while (!inf.finished()) {
+                int n = inf.inflate(tmp);
+                if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break;
+                out.write(tmp, 0, n);
+                if ((room[0] -= n) < 0 || out.size() > JarContents.MAX_ENTRY) throw new IOException("açılınca sınırı aşıyor");
+            }
+        } finally {
+            inf.end();
         }
-        inf.end();
         return out.toByteArray();
     }
 
     /** Last resort: walk local headers and inflate each stream until it ends (sizes may be zero). */
-    private static void scanLocalHeaders(byte[] b, ByteBuffer buf, Map<String, byte[]> out) {
+    private static void scanLocalHeaders(byte[] b, ByteBuffer buf, Map<String, byte[]> out, long[] room) {
         for (int i = 0; i + 30 <= b.length; i++) {
             if (buf.getInt(i) != 0x04034b50) continue;
             int method = buf.getShort(i + 8) & 0xffff;
@@ -93,7 +101,7 @@ final class LenientZip {
             String name = new String(b, i + 30, nameLen, StandardCharsets.UTF_8);
             int start = i + 30 + nameLen + extraLen;
             try {
-                byte[] data = method == 8 ? inflate(b, start, b.length - start, 0)
+                byte[] data = method == 8 ? inflate(b, start, b.length - start, 0, room)
                         : java.util.Arrays.copyOfRange(b, start, Math.min(b.length, start + (int) (buf.getInt(i + 18) & 0xffffffffL)));
                 put(out, name, data);
             } catch (Exception ignored) {}
@@ -111,7 +119,7 @@ final class LenientZip {
             n = stripped;
         }
         if (n.endsWith("/") || n.isEmpty()) return;
-        String norm = JarContents.normalize(n);
+        String norm = JarContents.usableName(n, data);
         if (norm != null) out.putIfAbsent(norm, data);
     }
 }

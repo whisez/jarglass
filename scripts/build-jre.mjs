@@ -12,7 +12,7 @@ const jlink = javaHome ? path.join(javaHome, 'bin', 'jlink') : 'jlink';
 // jdeps reports java.base, java.compiler, java.sql for the engine. The rest give the decompiler
 // knowledge of common JDK APIs used by mods (include-runtime) and keep HTTPS/zip handling complete.
 const modules = [
-  'java.base', 'java.compiler', 'java.sql', 'java.desktop', 'java.logging', 'java.management',
+  'java.base', 'java.compiler', 'jdk.compiler', 'java.sql', 'java.desktop', 'java.logging', 'java.management',
   'java.naming', 'java.net.http', 'java.scripting', 'java.xml', 'java.instrument', 'java.prefs',
   'jdk.unsupported', 'jdk.zipfs', 'jdk.crypto.cryptoki', 'jdk.charsets',
 ];

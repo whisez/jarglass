@@ -15,7 +15,7 @@ import java.util.*;
  * Validates recovered/decompiled {@code .java} source with a real Java grammar (JavaParser), independent of the
  * text-based recovery pipeline ({@link MethodSplicer}). It never rewrites a file — it only reports what it finds,
  * so a bug here cannot damage output. Parsing proves a file is syntactically well-formed Java; it does NOT prove
- * the file compiles (no classpath is assembled here) or that it behaves like the original class — JarGlass never
+ * the file compiles ({@link CompileRepair} asks the compiler) or that it behaves like the original class — JarGlass never
  * claims behavioural equivalence from this check alone.
  */
 public final class SourceValidationEngine {
@@ -102,42 +102,45 @@ public final class SourceValidationEngine {
         report.classesExpected = classesExpected;
         report.classesMissing = classesMissing;
         report.methodsFixed = methodsFixed;
-        JavaParser parser = new JavaParser(CONFIG);
-        int remaining = 0;
-        for (Map.Entry<String, Path> e : saved.entrySet()) {
-            Path p = e.getValue();
-            if (p == null || !p.toString().endsWith(".java")) continue;
-            ClassReport cr = new ClassReport(e.getKey());
-            String text;
-            try {
-                text = Files.readString(p, StandardCharsets.UTF_8);
-            } catch (Exception ex) {
-                cr.problems.add("okunamadı: " + ex.getMessage());
-                report.classes.add(cr);
-                continue;
-            }
-            int vf = MethodSplicer.countVfFailures(text);
-            remaining += vf;
-            try {
-                ParseResult<CompilationUnit> pr = parser.parse(text);
-                if (pr.isSuccessful() && pr.getResult().isPresent()) {
-                    @SuppressWarnings({"unchecked", "rawtypes"})
-                    List<CallableDeclaration> methods = pr.getResult().get().findAll(CallableDeclaration.class);
-                    cr.methodCount = methods.size();
-                    cr.duplicateMethods = countDuplicates(methods);
-                    cr.status = vf > 0 ? Status.PARTIAL_RECOVERY : Status.SYNTAX_VALID;
-                } else {
-                    cr.status = Status.SYNTAX_INVALID;
-                    pr.getProblems().stream().limit(5).forEach(prob -> cr.problems.add(prob.getMessage()));
-                }
-            } catch (Throwable ex) {
-                cr.status = Status.SYNTAX_INVALID;
-                cr.problems.add(ex.getClass().getSimpleName() + ": " + ex.getMessage());
-            }
-            report.classes.add(cr);
-        }
+        List<Map.Entry<String, Path>> files = saved.entrySet().stream().filter(e -> e.getValue() != null && e.getValue().toString().endsWith(".java"))
+                .sorted(Map.Entry.comparingByKey()).toList();
+        // one parser per thread: on a big jar this is thousands of files
+        ThreadLocal<JavaParser> parsers = ThreadLocal.withInitial(() -> new JavaParser(CONFIG));
+        java.util.concurrent.atomic.AtomicInteger left = new java.util.concurrent.atomic.AtomicInteger();
+        report.classes.addAll(files.parallelStream().map(e -> validate(e.getKey(), e.getValue(), parsers.get(), left)).toList());
+        int remaining = left.get();
         report.methodsRemaining = remaining;
         return report;
+    }
+
+    private static ClassReport validate(String name, Path p, JavaParser parser, java.util.concurrent.atomic.AtomicInteger left) {
+        ClassReport cr = new ClassReport(name);
+        String text;
+        try {
+            text = Files.readString(p, StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            cr.problems.add("okunamadı: " + ex.getMessage());
+            return cr;
+        }
+        int vf = MethodSplicer.countVfFailures(text);
+        left.addAndGet(vf);
+        try {
+            ParseResult<CompilationUnit> pr = parser.parse(text);
+            if (pr.isSuccessful() && pr.getResult().isPresent()) {
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                List<CallableDeclaration> methods = pr.getResult().get().findAll(CallableDeclaration.class);
+                cr.methodCount = methods.size();
+                cr.duplicateMethods = countDuplicates(methods);
+                cr.status = vf > 0 ? Status.PARTIAL_RECOVERY : Status.SYNTAX_VALID;
+            } else {
+                cr.status = Status.SYNTAX_INVALID;
+                pr.getProblems().stream().limit(5).forEach(prob -> cr.problems.add(prob.getMessage()));
+            }
+        } catch (Throwable ex) {
+            cr.status = Status.SYNTAX_INVALID;
+            cr.problems.add(ex.getClass().getSimpleName() + ": " + ex.getMessage());
+        }
+        return cr;
     }
 
     /**
@@ -163,140 +166,5 @@ public final class SourceValidationEngine {
         int dup = 0;
         for (int c : seen.values()) if (c > 1) dup += c - 1;
         return dup;
-    }
-
-    // ------------------------------------------------------------------ Stage C: real compilation
-
-    public enum CompileStatus {
-        /** javac attributed and flow-checked the file with no error. */
-        COMPILED,
-        /** Every error in the file is a missing package/symbol/class-file: the dependency isn't on the classpath.
-         *  This proves nothing either way about the decompilation — it is reported as "unverifiable", not as wrong. */
-        DEPENDENCY_MISSING,
-        /** At least one error that is not explained by a missing dependency: a genuine source problem. */
-        ERRORS
-    }
-
-    public static final class CompileReport {
-        /** null when compilation ran; otherwise why it didn't (no javac in this runtime, too large, timed out). */
-        public String skippedReason;
-        public int filesCompiled, filesDependencyMissing, filesWithErrors;
-        /** relative file -> its first genuine (non-dependency) error, "line N: message". */
-        public final Map<String, String> firstErrorByFile = new LinkedHashMap<>();
-        public final Map<String, CompileStatus> statusByFile = new LinkedHashMap<>();
-        public long elapsedMs;
-    }
-
-    /** javac diagnostic keys that mean "a type/package/class file isn't available", not "this source is wrong". */
-    private static final Set<String> DEPENDENCY_CODES = Set.of(
-            "compiler.err.doesnt.exist",
-            "compiler.err.cant.resolve", "compiler.err.cant.resolve.args",
-            "compiler.err.cant.resolve.location", "compiler.err.cant.resolve.location.args",
-            "compiler.err.cant.resolve.location.args.params",
-            "compiler.err.cant.access");
-
-    /**
-     * Compiles all sources of one unit together (so references between them resolve) in an isolated temporary
-     * output directory that is deleted afterwards. Nothing is ever executed — javac only parses, attributes and
-     * flow-checks ({@code -proc:none}: no annotation processors run either). Read-only for the sources.
-     *
-     * @param root      directory the sources live under, used to report relative paths
-     * @param classpath the original classes and bundled libraries, so a type that was never decompiled still resolves
-     */
-    public static CompileReport compileUnit(Path root, Collection<Path> sources, List<Path> classpath, int maxFiles, long timeoutMs) {
-        CompileReport rep = new CompileReport();
-        long t0 = System.currentTimeMillis();
-        javax.tools.JavaCompiler javac = javax.tools.ToolProvider.getSystemJavaCompiler();
-        if (javac == null) {
-            rep.skippedReason = "bu Java çalışma ortamında derleyici (jdk.compiler modülü) yok";
-            return rep;
-        }
-        if (sources.isEmpty()) {
-            rep.skippedReason = "derlenecek kaynak yok";
-            return rep;
-        }
-        if (sources.size() > maxFiles) {
-            rep.skippedReason = sources.size() + " dosya — tek seferde derleme sınırının (" + maxFiles + ") üzerinde, atlandı";
-            return rep;
-        }
-        Path out = null;
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "jarglass-javac");
-            t.setDaemon(true);
-            return t;
-        });
-        try {
-            out = Files.createTempDirectory("jarglass-compile-");
-            javax.tools.DiagnosticCollector<javax.tools.JavaFileObject> diags = new javax.tools.DiagnosticCollector<>();
-            try (javax.tools.StandardJavaFileManager fm = javac.getStandardFileManager(diags, Locale.ROOT, StandardCharsets.UTF_8)) {
-                List<java.io.File> files = new ArrayList<>();
-                for (Path p : sources) files.add(p.toFile());
-                StringBuilder cp = new StringBuilder();
-                for (Path p : classpath) {
-                    if (p == null || !Files.exists(p)) continue;
-                    if (cp.length() > 0) cp.append(java.io.File.pathSeparatorChar);
-                    cp.append(p);
-                }
-                List<String> opts = new ArrayList<>(List.of("-proc:none", "-implicit:none", "-nowarn", "-encoding", "UTF-8",
-                        "-Xmaxerrs", "100000", "-XDshould-stop.ifError=FLOW", "-d", out.toString()));
-                if (cp.length() > 0) { opts.add("-cp"); opts.add(cp.toString()); }
-                javax.tools.JavaCompiler.CompilationTask task = javac.getTask(null, fm, diags, opts, null, fm.getJavaFileObjectsFromFiles(files));
-                java.util.concurrent.Future<Boolean> f = pool.submit(task);
-                try {
-                    f.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-                } catch (java.util.concurrent.TimeoutException te) {
-                    f.cancel(true);
-                    rep.skippedReason = "derleme " + (timeoutMs / 1000) + " sn içinde bitmedi, atlandı";
-                    return rep;
-                }
-            }
-            Map<String, String> firstGenuine = new HashMap<>();
-            Set<String> withDependencyErrors = new HashSet<>();
-            for (javax.tools.Diagnostic<? extends javax.tools.JavaFileObject> d : diags.getDiagnostics()) {
-                if (d.getKind() != javax.tools.Diagnostic.Kind.ERROR || d.getSource() == null) continue;
-                String file = relative(root, d.getSource().toUri());
-                if (DEPENDENCY_CODES.contains(d.getCode())) withDependencyErrors.add(file);
-                else firstGenuine.putIfAbsent(file, "satır " + d.getLineNumber() + ": " + d.getMessage(Locale.ROOT).lines().findFirst().orElse(""));
-            }
-            for (Path p : sources) {
-                String file = relative(root, p.toUri());
-                CompileStatus s;
-                if (firstGenuine.containsKey(file)) {
-                    s = CompileStatus.ERRORS;
-                    rep.filesWithErrors++;
-                    rep.firstErrorByFile.put(file, firstGenuine.get(file));
-                } else if (withDependencyErrors.contains(file)) {
-                    s = CompileStatus.DEPENDENCY_MISSING;
-                    rep.filesDependencyMissing++;
-                } else {
-                    s = CompileStatus.COMPILED;
-                    rep.filesCompiled++;
-                }
-                rep.statusByFile.put(file, s);
-            }
-        } catch (Throwable t) {
-            rep.skippedReason = "derleme çalıştırılamadı: " + t;
-        } finally {
-            pool.shutdownNow();
-            if (out != null) deleteQuietly(out);
-            rep.elapsedMs = System.currentTimeMillis() - t0;
-        }
-        return rep;
-    }
-
-    private static String relative(Path root, java.net.URI uri) {
-        try {
-            Path p = Path.of(uri).toAbsolutePath().normalize();
-            Path r = root.toAbsolutePath().normalize();
-            return (p.startsWith(r) ? r.relativize(p) : p).toString().replace('\\', '/');
-        } catch (Exception e) {
-            return uri.toString();
-        }
-    }
-
-    private static void deleteQuietly(Path dir) {
-        try (var walk = Files.walk(dir)) {
-            walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) {} });
-        } catch (Exception ignored) {}
     }
 }

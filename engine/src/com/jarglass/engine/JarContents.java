@@ -18,6 +18,43 @@ public final class JarContents {
     public final long size;
     public final LinkedHashMap<String, byte[]> entries = new LinkedHashMap<>();
 
+    /** What had to be left out or put right while reading; shown to the user and written to the report. */
+    public final java.util.List<String> notes = new java.util.ArrayList<>();
+
+    // A few kilobytes can unpack to gigabytes. Real jars stay far below both limits.
+    static final long MAX_ENTRY = 256L << 20;
+    static final long MAX_TOTAL = Math.max(512L << 20, Runtime.getRuntime().maxMemory() / 2);
+    private long unpacked;
+
+    /** Reads one entry without ever holding more than the limits allow. */
+    private byte[] bounded(InputStream in) throws IOException {
+        long left = Math.min(MAX_ENTRY, MAX_TOTAL - unpacked);
+        byte[] b = in.readNBytes((int) Math.min(left + 1, Integer.MAX_VALUE - 16));
+        if (b.length > left) throw new IOException("açılınca sınırı aşıyor (zip bombası olabilir)");
+        unpacked += b.length;
+        return b;
+    }
+
+    /** Entry name to use: a class with a hostile or unusable entry name is filed under the name written inside it. */
+    static String usableName(String raw, byte[] data) {
+        String n = normalize(raw);
+        if (n != null || !ClassGuard.looksLikeClass(data)) return n;
+        String real = ClassGuard.nameOf(data);
+        return real == null ? null : normalize(real + ".class");
+    }
+
+    private void put(String raw, byte[] data) {
+        String n = usableName(raw, data);
+        if (n == null) { if (!raw.endsWith("/")) notes.add("Geçersiz adlı girdi yazılmadı: " + shortName(raw)); return; }
+        if (!n.equals(raw.replace('\\', '/')) && normalize(raw) == null) notes.add("Zararlı girdi adı düzeltildi: " + shortName(raw) + " → " + n);
+        entries.putIfAbsent(n, data);
+    }
+
+    private static String shortName(String s) {
+        String c = s.replaceAll("\\p{Cntrl}", "?");
+        return c.length() > 120 ? c.substring(0, 120) + "…" : c;
+    }
+
     private JarContents(String name, long size) {
         this.name = name;
         this.size = size;
@@ -39,11 +76,11 @@ public final class JarContents {
                     raw = stripped;
                 }
                 String n = normalize(raw);
-                if (n == null || jc.entries.containsKey(n)) continue;
+                if (n != null && jc.entries.containsKey(n)) continue;
                 try (InputStream in = zf.getInputStream(e)) {
-                    jc.entries.put(n, in.readAllBytes());
+                    jc.put(raw, jc.bounded(in));
                 } catch (Exception ex) {
-                    Out.warn("Okunamayan girdi atlandı: " + n + " (" + ex.getMessage() + ")");
+                    jc.notes.add("Okunamayan girdi atlandı: " + shortName(raw) + " (" + ex.getMessage() + ")");
                 }
             }
             return jc;
@@ -51,14 +88,20 @@ public final class JarContents {
             // protected jars corrupt the ZIP structure so java.util.zip refuses them
             byte[] all = Files.readAllBytes(file);
             try {
-                JarContents lj = new JarContents(jc.name, all.length);
-                lj.entries.putAll(LenientZip.read(all));
-                Out.warn("ZIP yapısı kasıtlı olarak bozulmuş (koruma); toleranslı okuyucu ile açıldı");
-                return lj;
+                return lenient(jc.name, all);
             } catch (IOException ignored) {
                 return read(jc.name, all);
             }
         }
+    }
+
+    private static JarContents lenient(String name, byte[] all) throws IOException {
+        JarContents lj = new JarContents(name, all.length);
+        LenientZip.Result r = LenientZip.read(all);
+        lj.entries.putAll(r.entries());
+        lj.notes.add(r.truncated() ? "Dosya yarım: sonu eksik. Okunabilen " + lj.entries.size() + " girdi alındı, gerisi dosyada yok"
+                : "ZIP yapısı bozuk ya da koruma için bozulmuş; toleranslı okuyucu ile açıldı");
+        return lj;
     }
 
     public static JarContents read(String name, byte[] data) throws IOException {
@@ -69,23 +112,28 @@ public final class JarContents {
                 try {
                     e = zin.getNextEntry();
                 } catch (Exception ex) {
-                    Out.warn(name + ": arşiv beklenmedik şekilde bitti (" + ex.getMessage() + ")");
+                    try {
+                        JarContents whole = lenient(name, data);
+                        if (whole.entries.size() > jc.entries.size()) return whole;
+                    } catch (IOException ignored) {}
+                    jc.notes.add(name + ": arşiv beklenmedik şekilde bitti (" + ex.getMessage() + ")");
                     break;
                 }
                 if (e == null) break;
                 if (e.isDirectory()) continue;
                 String n = normalize(e.getName());
-                if (n == null || jc.entries.containsKey(n)) continue;
+                if (n != null && jc.entries.containsKey(n)) continue;
                 try {
-                    jc.entries.put(n, zin.readAllBytes());
+                    jc.put(e.getName(), jc.bounded(zin));
                 } catch (Exception ex) {
-                    Out.warn("Okunamayan girdi atlandı: " + n);
+                    jc.notes.add("Okunamayan girdi atlandı: " + shortName(e.getName()) + " (" + ex.getMessage() + ")");
+                    if (jc.unpacked >= MAX_TOTAL - MAX_ENTRY / 4) break;
                 }
             }
         }
         if (jc.entries.isEmpty() || jc.entries.size() < 2) {
             try {
-                Map<String, byte[]> lenient = LenientZip.read(data);
+                Map<String, byte[]> lenient = LenientZip.read(data).entries();
                 if (lenient.size() > jc.entries.size()) {
                     jc.entries.clear();
                     jc.entries.putAll(lenient);

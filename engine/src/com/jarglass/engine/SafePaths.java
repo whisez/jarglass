@@ -72,7 +72,11 @@ public final class SafePaths {
         while (r.endsWith(".") || r.endsWith(" ")) r = r.substring(0, r.length() - 1) + "_";
         String stem = r.contains(".") ? r.substring(0, r.indexOf('.')) : r;
         if (RESERVED.contains(stem.toLowerCase(Locale.ROOT))) r = "_" + r;
-        if (r.length() > 120) r = r.substring(0, 100) + "_" + Integer.toHexString(r.hashCode());
+        if (r.length() > 120) {
+            int dot = r.lastIndexOf('.');
+            String ext = dot > 0 && r.length() - dot <= 12 ? r.substring(dot) : "";
+            r = r.substring(0, 100) + "_" + Integer.toHexString(r.hashCode()) + ext;
+        }
         return r;
     }
 }

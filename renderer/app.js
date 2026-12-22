@@ -1327,9 +1327,17 @@ function renderOptionsDefaults(host) {
     ${toggleRow('zip', 'ZIP de oluştur', 'Kaynak klasörünün yanına .zip koy')}
     ${toggleRow('kotlin', 'Kotlin olarak yaz (.kt)', 'Deneysel Kotlin çıktısı')}
     ${toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'Geçersiz/kısa isimleri yeniden adlandır')}
-    ${toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', 'Bilinen açık kaynak kütüphaneleri yazma, sadece modun kendi kodu')}`;
+    ${toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', 'Bilinen açık kaynak kütüphaneleri yazma, sadece modun kendi kodu')}
+    <div class="opt col">
+      <div class="opt-text"><b>Java belleği</b><span>Büyük JAR'larda "bellek yetmedi" görürsen artır. Otomatik: boş belleğe göre seçilir; yetmezse iş bir kez daha geniş bellekle denenir</span></div>
+      <div class="seg" id="setSegHeap">${[0, 2, 4, 6, 8, 12].map((v) => `<button data-v="${v}" class="${v === (s.heapGb || 0) ? 'on' : ''}">${v ? v + ' GB' : 'Otomatik'}</button>`).join('')}</div>
+    </div>`;
   $$('#setSegMap button', host).forEach((b) => b.addEventListener('click', () => {
     saveSettings({ mapping: b.dataset.v });
+  }));
+  $$('#setSegHeap button', host).forEach((b) => b.addEventListener('click', () => {
+    state.info = null; // gösterilen bellek değeri yenilensin
+    saveSettings({ heapGb: Number(b.dataset.v) });
   }));
 }
 

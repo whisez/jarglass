@@ -91,6 +91,77 @@ final class Emulator {
         final String[] params;
         EmuMethod(String owner, String name, String[] params) { this.owner = owner; this.name = name; this.params = params; }
     }
+
+    // ---- bootstrap methods of hidden calls: what would be looked up is recorded, nothing is ever looked up
+    /** The member a bootstrap method asked for. Ends the emulation: what follows only wraps the handle. */
+    static final class HandleFound extends RuntimeException {
+        final String find, owner, name, desc;
+        HandleFound(String find, String owner, String name, String desc) { super(null, null, false, false); this.find = find; this.owner = owner; this.name = name; this.desc = desc; }
+    }
+    static final class EmuLookup {
+        final String owner;
+        EmuLookup(String owner) { this.owner = owner; }
+    }
+    static final class EmuMethodType {
+        final String desc;
+        EmuMethodType(String desc) { this.desc = desc; }
+    }
+    private boolean bootstrap;
+
+    /** Interprets {@code bsm} for one call site. @return the member it asked for, or null */
+    HandleFound resolveBootstrap(Handle bsm, String callerClass, String name, String desc, Object[] staticArgs) {
+        Type[] at = Type.getArgumentTypes(bsm.getDesc());
+        Object[] args = new Object[at.length];
+        args[0] = new EmuLookup(callerClass);
+        args[1] = name;
+        args[2] = new EmuMethodType(desc);
+        boolean packed = at.length == 4 && at[3].getDescriptor().equals("[Ljava/lang/Object;");
+        if (packed) args[3] = staticArgs.clone();
+        else {
+            if (at.length != 3 + staticArgs.length) return null;
+            for (int i = 0; i < staticArgs.length; i++) args[3 + i] = staticArgs[i] instanceof Type t ? t.getSort() == Type.METHOD ? new EmuMethodType(t.getDescriptor()) : new EmuClass(t.getDescriptor()) : staticArgs[i];
+        }
+        bootstrap = true;
+        try {
+            call(bsm.getOwner(), bsm.getName(), bsm.getDesc(), args, null);
+        } catch (HandleFound f) {
+            return f;
+        } catch (RuntimeException e) {
+            if (debug) System.err.println("bootstrap " + bsm.getOwner() + "." + bsm.getName() + ": " + e.getMessage());
+        } finally {
+            bootstrap = false;
+        }
+        return null;
+    }
+
+    private Object bootstrapCall(String owner, String name, Object target, Object[] a, boolean isStatic) {
+        if (owner.equals("java/lang/Class") && isStatic && name.equals("forName") && a[0] instanceof String n)
+            return new EmuClass(n.startsWith("[") ? n.replace('.', '/') : "L" + n.replace('.', '/') + ";");
+        if (owner.equals("java/lang/invoke/MethodType")) {
+            if (isStatic && name.equals("fromMethodDescriptorString") && a[0] instanceof String d) return new EmuMethodType(d);
+            if (target instanceof EmuMethodType t && (name.equals("toMethodDescriptorString") || name.equals("descriptorString"))) return t.desc;
+            if (isStatic && name.equals("methodType") && a[0] instanceof EmuClass r) {
+                StringBuilder d = new StringBuilder("(");
+                for (int i = 1; i < a.length; i++) {
+                    if (a[i] instanceof EmuClass p) d.append(p.desc);
+                    else if (a[i] instanceof Object[] ps) for (Object p : ps) { if (!(p instanceof EmuClass pc)) throw new Fail("methodType"); d.append(pc.desc); }
+                    else throw new Fail("methodType");
+                }
+                return new EmuMethodType(d + ")" + r.desc);
+            }
+        }
+        if (target instanceof EmuLookup l) {
+            if (name.equals("lookupClass")) return new EmuClass("L" + l.owner + ";");
+            if (name.startsWith("find") && a.length >= 2 && a[0] instanceof EmuClass c && c.desc.startsWith("L")) {
+                String on = c.desc.substring(1, c.desc.length() - 1);
+                if (name.equals("findConstructor") && a[1] instanceof EmuMethodType t) throw new HandleFound(name, on, "<init>", t.desc);
+                if (a.length >= 3 && a[1] instanceof String n && a[2] instanceof EmuMethodType t) throw new HandleFound(name, on, n, t.desc);
+                if (a.length >= 3 && a[1] instanceof String n && a[2] instanceof EmuClass t) throw new HandleFound(name, on, n, t.desc);
+            }
+        }
+        throw new Fail("bootstrap: " + owner + "." + name);
+    }
+
     private static final Set<String> BANNED_METHODS = Set.of("getClass", "wait", "notify", "notifyAll", "getChars",
             // host properties, and regular expressions / padding whose cost the step budget cannot see
             "getInteger", "getLong", "getBoolean", "matches", "replaceAll", "replaceFirst", "indent");
@@ -372,6 +443,7 @@ final class Emulator {
     // ------------------------------------------------------------------ JDK whitelist
 
     private Object jdk(String owner, String name, String desc, Object target, Object[] args, boolean isStatic) {
+        if (bootstrap && (owner.startsWith("java/lang/invoke/") || owner.equals("java/lang/Class"))) return bootstrapCall(owner, name, target, args, isStatic);
         // emulated stack traces
         if (owner.equals("java/lang/Throwable") || owner.endsWith("Exception") || owner.endsWith("Error")) {
             if (target instanceof EmuThrowable t) {
@@ -488,6 +560,7 @@ final class Emulator {
                 case "getName", "getTypeName", "getCanonicalName" -> { return c.binaryName(); }
                 case "getSimpleName" -> { String n = c.binaryName(); return n.substring(Math.max(n.lastIndexOf('.'), n.lastIndexOf('$')) + 1); }
                 case "desiredAssertionStatus" -> { return 0; }
+                case "getClassLoader" -> { if (bootstrap) return null; throw new Fail("Class." + name); }
                 case "getMethod", "getDeclaredMethod" -> {
                     if (!(a[0] instanceof String mn) || c.desc.charAt(0) != 'L') throw new Fail("getMethod");
                     Object[] ps = a.length > 1 && a[1] != null ? (Object[]) a[1] : new Object[0];

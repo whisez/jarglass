@@ -37,7 +37,7 @@ const { findJava, heapArg, engineArgs } = require('./java-args')(enginePaths);
 
 /** Runs the engine and streams every JSON line to onEvent. Resolves with the exit code. */
 function runEngine(args, onEvent, jobId, heapOverride) {
-  const usedHeap = heapOverride || heapArg(args[0]);
+  const usedHeap = heapOverride || heapArg(args[0], loadSettings().heapGb);
   return new Promise((resolve) => {
     let child;
     try {
@@ -77,11 +77,28 @@ function runEngine(args, onEvent, jobId, heapOverride) {
         resolve(runEngine(args, onEvent, jobId, '-Xmx2g'));
         return;
       }
-      if (code === 3) onEvent({ type: 'error', msg: `Bellek yetmedi (${usedHeap.slice(4)}). Daha az program açıkken tekrar dene ya da "İç içe JAR'lar"ı kapat.` });
+      // Yarıda bellek bitti: aynı iş bir kez daha, tek tek ve (bilgisayarda yer varsa) daha geniş bellekle denenir
+      const retry = code === 3 && gotOutput && !cancelled.has(jobId) ? leanRetry(args, usedHeap) : null;
+      if (retry) {
+        cleanUp(jobId, true);
+        onEvent({ type: 'log', level: 'warn', msg: `Bellek yetmedi (${usedHeap.slice(4)}); iş ${retry.heap.slice(4)} bellek ve daha az eşzamanlı işle baştan deneniyor` });
+        resolve(runEngine(retry.args, onEvent, jobId, retry.heap));
+        return;
+      }
+      if (code === 3) onEvent({ type: 'error', msg: `Bellek yetmedi (${usedHeap.slice(4)}). Daha az program açıkken tekrar dene, Ayarlar'dan Java belleğini artır ya da "İç içe JAR'lar"ı kapat.` });
       if (code !== 0 && code !== null) onEvent({ type: 'exit', code, stderr: errTail });
       resolve(code);
     });
   });
+}
+
+function leanRetry(args, usedHeap) {
+  if (args[0] !== 'decompile') return null;
+  const cfg = JSON.parse(Buffer.from(args[1], 'base64').toString('utf8'));
+  if (cfg.lowMemory) return null;
+  const used = parseInt(usedHeap.slice(4), 10);
+  const room = Math.floor(Math.min(os.totalmem() * 0.7, os.freemem() + 2 * 1024 ** 3) / 1024 ** 3);
+  return { heap: `-Xmx${Math.max(used, Math.min(room, used * 2))}g`, args: ['decompile', Buffer.from(JSON.stringify({ ...cfg, lowMemory: true, threads: 2 }), 'utf8').toString('base64')] };
 }
 
 /** Yarım kalan işin izlerini siler. Yalnız motorun bu iş için açtığını bildirdiği ve "tamamlanmadı" işaretli klasöre dokunur. */
@@ -131,11 +148,12 @@ const defaultSettings = {
   outputMode: 'next', // next | custom
   outputDir: '',
   openBrowserOnDone: true,
+  heapGb: 0,        // uzun işler için Java belleği (GB), 0 = otomatik
 };
 
 // ---------------------------------------------------------------- window
 
-const SETTING_CHOICES = { scene3d: ['off', 'low', 'high'], theme: ['dark', 'light', 'system'], outputMode: ['next', 'custom'] };
+const SETTING_CHOICES = { scene3d: ['off', 'low', 'high'], theme: ['dark', 'light', 'system'], outputMode: ['next', 'custom'], heapGb: [0, 2, 3, 4, 6, 8, 12, 16] };
 
 /** Yalnız bilinen anahtarları ve doğru tipteki değerleri kabul eder (eski sürümden kalan veya bozuk ayarlar elenir). */
 function cleanSettings(raw) {
@@ -424,7 +442,7 @@ handle('engine:info', async () => {
         engine: enginePaths.jar,
         engineExists: fs.existsSync(enginePaths.jar),
         cacheDir,
-        heap: heapArg().slice(4).replace(/g$/, ' GB'),
+        heap: heapArg('decompile', loadSettings().heapGb).slice(4).replace(/g$/, ' GB'),
         appVersion: app.getVersion(),
       });
     });

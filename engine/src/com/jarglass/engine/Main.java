@@ -18,10 +18,26 @@ import java.util.Map;
  *   versions  <cacheDir>
  */
 public final class Main {
+    /** Ends this process when the app that started it is gone, however it ended. Nothing may keep running unseen. */
+    private static void watchParent() {
+        Long pid = Long.getLong("jarglass.parent");
+        if (pid == null) return;
+        Thread t = new Thread(() -> {
+            while (ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)) {
+                try { Thread.sleep(1500); } catch (InterruptedException e) { return; }
+            }
+            ProcessHandle.current().descendants().forEach(ProcessHandle::destroyForcibly);
+            Runtime.getRuntime().halt(4);
+        }, "parent-watch");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static void main(String[] args) {
         // Turkish (and other) locales break case-insensitive ASCII handling ("META-INF" -> "meta-ınf").
         java.util.Locale.setDefault(java.util.Locale.ROOT);
         Out.init();
+        watchParent();
         if (args.length < 1) {
             System.err.println("usage: analyze <jar> | inventory <jar> | decompile <base64 json> | versions <cacheDir>");
             System.exit(2);
@@ -32,6 +48,7 @@ public final class Main {
                 case "analyze" -> {
                     Path p = Paths.get(args[1]).toAbsolutePath();
                     JarContents jar = JarContents.read(p);
+                    for (String n : jar.notes) Out.warn(n);
                     Analyzer.Result r = Analyzer.analyze(jar, true);
                     r.path = p.toString();
                     Out.emitObject("analysis", r);

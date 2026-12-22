@@ -52,6 +52,11 @@ final class AstMethodSplicer {
     }
 
     static MethodSplicer.Result trySplice(String base, String donor, String tag) {
+        return trySplice(base, donor, tag, m -> m.failed);
+    }
+
+    /** @param wanted which members of {@code base} to replace; a donor member that failed itself is never used */
+    static MethodSplicer.Result trySplice(String base, String donor, String tag, java.util.function.Predicate<Member> wanted) {
         if (base == null || donor == null || base.contains("<unrepresentable>")) return null;
         CompilationUnit bcu = parse(base);
         CompilationUnit dcu = parse(donor);
@@ -71,7 +76,7 @@ final class AstMethodSplicer {
         List<Member[]> plan = new ArrayList<>();
         for (Member m : bm) {
             int occ = seen.merge(m.key, 1, Integer::sum) - 1;
-            if (!m.failed) continue;
+            if (!wanted.test(m)) continue;
             List<Member> cands = dByKey.get(m.key);
             if (cands == null || occ >= cands.size()) continue;
             Member d = cands.get(occ);
