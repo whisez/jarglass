@@ -43,8 +43,12 @@ final class Twin {
                 if (r == null || m.instructions.size() > MAX_INSNS || r.instructions.size() > 2 * MAX_INSNS) continue;
                 methods++;
                 Set<String> x = new HashSet<>(), y = new HashSet<>();
-                describe(a, m, am, x, 0);
-                describe(b, r, bm, y, 0);
+                // captured values are stored before super() by the compiler and behind it in source; that is no difference
+                Set<String> early = new HashSet<>();
+                storedBeforeSuper(a, m, early);
+                storedBeforeSuper(b, r, early);
+                describe(a, m, am, x, 0, early);
+                describe(b, r, bm, y, 0, early);
                 Set<String> lost = new TreeSet<>(x), extra = new TreeSet<>(y);
                 lost.removeAll(y);
                 extra.removeAll(x);
@@ -68,28 +72,97 @@ final class Twin {
         return line;
     }
 
-    private static void describe(ClassNode cn, MethodNode m, Map<String, MethodNode> own, Set<String> out, int depth) {
+    private static void storedBeforeSuper(ClassNode cn, MethodNode m, Set<String> out) {
+        if (!m.name.equals("<init>")) return;
+        for (AbstractInsnNode in : m.instructions) {
+            if (in instanceof MethodInsnNode c && c.name.equals("<init>") && (c.owner.equals(cn.superName) || c.owner.equals(cn.name))) return;
+            if (in instanceof FieldInsnNode f && f.getOpcode() == Opcodes.PUTFIELD) out.add("yaz " + f.name + " " + f.desc);
+        }
+    }
+
+    private static void describe(ClassNode cn, MethodNode m, Map<String, MethodNode> own, Set<String> out, int depth, Set<String> ignored) {
         InsnList code = m.instructions;
         int n = code.size();
         String[] event = new String[n];
-        for (int i = 0; i < n; i++) event[i] = event(cn, code.get(i), own, out, depth);
+        for (int i = 0; i < n; i++) {
+            event[i] = event(cn, code.get(i), own, out, depth);
+            if (event[i] != null && ignored.contains(event[i])) event[i] = null;
+        }
+        if (depth == 0) {
+            // how often something is called: "f(null) + f(null)" with two different overloads has the same order of events
+            Map<String, Integer> times = new TreeMap<>();
+            for (int i = 0; i < n; i++) if (event[i] != null && (code.get(i) instanceof MethodInsnNode || event[i].startsWith("new "))) times.merge(event[i], 1, Integer::sum);
+            times.forEach((k, v) -> { if (v > 1) out.add(v + " kez " + k); });
+        }
         List<int[]> next = new ArrayList<>(n);
         for (int i = 0; i < n; i++) next.add(successors(code, i));
-        follow("başlangıç", 0, event, next, out);
-        for (int i = 0; i < n; i++) if (event[i] != null) for (int s : next.get(i)) follow(event[i], s, event, next, out);
-        for (TryCatchBlockNode t : m.tryCatchBlocks) follow("catch " + t.type, code.indexOf(t.handler), event, next, out);
+        // a branch or a case is an event of its own ("condition holds", "case 5"), with what comes behind it
+        List<String> label = new ArrayList<>(Arrays.asList(event));
+        List<int[]> after = new ArrayList<>(next);
+        for (int i = 0; i < n; i++) {
+            AbstractInsnNode in = code.get(i);
+            List<Integer> to = new ArrayList<>();
+            if (in instanceof JumpInsnNode j && event[i] != null) {
+                boolean flip = flipped(j.getOpcode());
+                to.add(branch(label, after, event[i] + (flip ? " değil" : " evet"), code.indexOf(j.label)));
+                to.add(branch(label, after, event[i] + (flip ? " evet" : " değil"), i + 1));
+            } else if (in instanceof TableSwitchInsnNode s) {
+                boolean map = in.getPrevious() != null && in.getPrevious().getOpcode() == Opcodes.IALOAD; // the numbers of an enum switch are the compiler's own
+                for (int k = 0; k < s.labels.size(); k++) if (s.labels.get(k) != s.dflt) to.add(branch(label, after, map ? "case" : "case " + (s.min + k), code.indexOf(s.labels.get(k))));
+                to.add(branch(label, after, "default", code.indexOf(s.dflt)));
+            } else if (in instanceof LookupSwitchInsnNode s) {
+                boolean map = in.getPrevious() != null && in.getPrevious().getOpcode() == Opcodes.IALOAD;
+                for (int k = 0; k < s.labels.size(); k++) if (s.labels.get(k) != s.dflt) to.add(branch(label, after, map ? "case" : "case " + s.keys.get(k), code.indexOf(s.labels.get(k))));
+                to.add(branch(label, after, "default", code.indexOf(s.dflt)));
+            } else continue;
+            after.set(i, to.stream().mapToInt(x -> x).toArray());
+        }
+        branch(label, after, "başlangıç", 0);
+        for (TryCatchBlockNode t : m.tryCatchBlocks) branch(label, after, "catch " + t.type, code.indexOf(t.handler));
+        int all = label.size();
+        List<BitSet> then = new ArrayList<>(all);
+        int events = 0;
+        for (int i = 0; i < all; i++) {
+            then.add(label.get(i) == null ? null : follow(i, label, after));
+            if (label.get(i) != null) events++;
+        }
+        for (int i = 0; i < all; i++) {
+            if (then.get(i) == null) continue;
+            String x = label.get(i) + " → ";
+            for (int j = then.get(i).nextSetBit(0); j >= 0; j = then.get(i).nextSetBit(j + 1)) {
+                BitSet third = then.get(j);
+                if (third.isEmpty() || events > 1500) { out.add(x + label.get(j)); continue; }
+                for (int k = third.nextSetBit(0); k >= 0; k = third.nextSetBit(k + 1)) out.add(x + label.get(j) + " → " + label.get(k));
+            }
+        }
     }
 
-    private static void follow(String from, int at, String[] event, List<int[]> next, Set<String> out) {
-        Deque<Integer> q = new ArrayDeque<>(List.of(at));
-        BitSet seen = new BitSet();
+    private static int branch(List<String> label, List<int[]> after, String name, int target) {
+        label.add(name);
+        after.add(new int[]{target});
+        return label.size() - 1;
+    }
+
+    /** The events that can come next after {@code at}. */
+    private static BitSet follow(int at, List<String> label, List<int[]> after) {
+        BitSet r = new BitSet(), seen = new BitSet();
+        Deque<Integer> q = new ArrayDeque<>();
+        for (int s : after.get(at)) q.add(s);
         while (!q.isEmpty()) {
             int i = q.poll();
-            if (i >= event.length || seen.get(i)) continue;
+            if (i < 0 || i >= label.size() || seen.get(i)) continue;
             seen.set(i);
-            if (event[i] != null) { out.add(from + " → " + event[i]); continue; }
-            for (int s : next.get(i)) q.add(s);
+            if (label.get(i) != null) { r.set(i); continue; }
+            for (int s : after.get(i)) q.add(s);
         }
+        return r;
+    }
+
+    private static boolean flipped(int op) {
+        return switch (op) {
+            case Opcodes.IFNE, Opcodes.IF_ICMPNE, Opcodes.IF_ACMPNE, Opcodes.IFNONNULL, Opcodes.IFGE, Opcodes.IF_ICMPGE, Opcodes.IFLE, Opcodes.IF_ICMPLE -> true;
+            default -> false;
+        };
     }
 
     private static int[] successors(InsnList code, int i) {
@@ -113,13 +186,25 @@ final class Twin {
         int op = in.getOpcode();
         if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN) return "dönüş";
         if (op == Opcodes.ATHROW) return "throw";
+        if (in instanceof JumpInsnNode && op != Opcodes.GOTO) return switch (op) {
+            case Opcodes.IFEQ, Opcodes.IFNE -> "koşul sıfır";
+            case Opcodes.IFNULL, Opcodes.IFNONNULL -> "koşul null";
+            case Opcodes.IF_ICMPEQ, Opcodes.IF_ICMPNE, Opcodes.IF_ACMPEQ, Opcodes.IF_ACMPNE -> "koşul eşit";
+            case Opcodes.IFLT, Opcodes.IFGE, Opcodes.IF_ICMPLT, Opcodes.IF_ICMPGE -> "koşul küçük";
+            default -> "koşul büyük";
+        };
         if (op == Opcodes.ARRAYLENGTH) return "uzunluk";
+        if (feedsText(in)) { letters(in, out); return null; }
         if (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) return number(((IntInsnNode) in).operand);
         if (op >= Opcodes.ICONST_2 && op <= Opcodes.ICONST_5) return number(op - Opcodes.ICONST_0);
         if (in instanceof LdcInsnNode l) return constant(l.cst, out);
+        if (op == Opcodes.CHECKCAST) out.add("tür dönüşümü " + ((TypeInsnNode) in).desc);
         if (in instanceof TypeInsnNode t) return op == Opcodes.CHECKCAST || t.desc.equals("java/lang/StringBuilder") ? null : (op == Opcodes.INSTANCEOF ? "instanceof " : "new ") + t.desc;
-        if (in instanceof FieldInsnNode f) return f.name.startsWith("$SwitchMap$") ? null : (op == Opcodes.PUTFIELD || op == Opcodes.PUTSTATIC ? "yaz " : "oku ") + f.name + " " + f.desc;
+        // captured variables: which of them a class keeps is up to the compiler
+        if (in instanceof FieldInsnNode f) return f.name.startsWith("$SwitchMap$") || f.name.startsWith("this$") || f.name.startsWith("val$") ? null : (op == Opcodes.PUTFIELD || op == Opcodes.PUTSTATIC ? "yaz " : "oku ") + f.name + " " + f.desc;
         if (in instanceof MethodInsnNode c) {
+            // newer compilers put String.valueOf around the parts of a concatenation
+            if (c.name.equals("valueOf") && c.desc.equals("(Ljava/lang/Object;)Ljava/lang/String;") && c.owner.equals("java/lang/String")) return null;
             if (c.owner.equals("java/lang/StringBuilder") || c.name.equals("requireNonNull") || c.name.equals("getClass")) return null;
             MethodNode acc = c.owner.equals(cn.name) || c.name.startsWith("access$") ? own.get(c.name + c.desc) : null;
             if (c.name.startsWith("access$")) {
@@ -127,20 +212,22 @@ final class Twin {
                 return null;
             }
             boolean named = op == Opcodes.INVOKESTATIC || c.name.equals("<init>");
-            return (named ? c.owner + "." : "") + c.name + c.desc;
+            // a private constructor reached through a synthetic one with an extra Outer$1 parameter
+            String desc = c.name.equals("<init>") ? c.desc.replaceAll("L[^;]*\\$\\d+;\\)", ")") : c.desc;
+            return (named ? c.owner + "." : "") + c.name + desc;
         }
         if (in instanceof InvokeDynamicInsnNode d) {
             if (d.bsm.getOwner().equals("java/lang/invoke/StringConcatFactory")) {
                 for (int i = 0; i < d.bsmArgs.length; i++) {
-                    if (i == 0 && d.bsmArgs[0] instanceof String s) for (String p : s.split("[\\u0001\\u0002]")) { if (!p.isEmpty()) out.add("metin " + p); }
-                    else if (d.bsmArgs[i] instanceof String s) out.add("metin " + s);
+                    if (i == 0 && d.bsmArgs[0] instanceof String s) letters(s.replaceAll("[\\u0001\\u0002]", ""), out);
+                    else if (d.bsmArgs[i] instanceof String s) letters(s, out);
                 }
                 return null;
             }
             for (Object a : d.bsmArgs) {
                 if (!(a instanceof Handle h)) continue;
                 MethodNode body = h.getOwner().equals(cn.name) ? own.get(h.getName() + h.getDesc()) : null;
-                if (body != null && (body.access & Opcodes.ACC_SYNTHETIC) != 0) { if (depth < 6) describe(cn, body, own, out, depth + 1); }
+                if (body != null && (body.access & Opcodes.ACC_SYNTHETIC) != 0) { if (depth < 6) describe(cn, body, own, out, depth + 1, Set.of()); }
                 else if (h.getTag() > Opcodes.H_PUTSTATIC && d.bsm.getOwner().equals("java/lang/invoke/LambdaMetafactory")) {
                     boolean named = h.getTag() == Opcodes.H_INVOKESTATIC || h.getName().equals("<init>");
                     String call = (named ? h.getOwner() + "." : "") + h.getName() + h.getDesc();
@@ -152,6 +239,29 @@ final class Twin {
             return "lambda " + d.name + " " + Type.getReturnType(d.desc);
         }
         return null;
+    }
+
+    /** A constant that goes straight into a concatenation. Compilers join such parts differently, so only letters count. */
+    private static boolean feedsText(AbstractInsnNode in) {
+        int op = in.getOpcode();
+        if (!(in instanceof LdcInsnNode) && op != Opcodes.BIPUSH && op != Opcodes.SIPUSH && (op < Opcodes.ICONST_M1 || op > Opcodes.DCONST_1)) return false;
+        AbstractInsnNode n = in.getNext();
+        while (n instanceof LabelNode || n instanceof LineNumberNode) n = n.getNext();
+        return n instanceof MethodInsnNode c && c.owner.equals("java/lang/StringBuilder");
+    }
+
+    private static void letters(AbstractInsnNode in, Set<String> out) {
+        AbstractInsnNode n = in.getNext();
+        while (!(n instanceof MethodInsnNode)) n = n.getNext();
+        boolean ch = ((MethodInsnNode) n).desc.startsWith("(C)");
+        Object v = in instanceof LdcInsnNode l ? l.cst : in instanceof IntInsnNode i ? (Object) i.operand : in.getOpcode() <= Opcodes.ICONST_5 ? (Object) (in.getOpcode() - Opcodes.ICONST_0)
+                : List.of("0", "1", "0.0", "1.0", "2.0", "0.0", "1.0").get(in.getOpcode() - Opcodes.LCONST_0);
+        if (((MethodInsnNode) n).name.equals("<init>") && !(v instanceof String)) return;
+        letters(ch && v instanceof Integer i ? String.valueOf((char) (int) i) : String.valueOf(v), out);
+    }
+
+    private static void letters(String s, Set<String> out) {
+        for (int i = 0; i < s.length(); i++) out.add("harf " + s.charAt(i));
     }
 
     private static String number(long v) { return v >= -1 && v <= 1 ? null : "sayı " + Math.abs(v); }

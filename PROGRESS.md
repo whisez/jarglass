@@ -143,3 +143,15 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 - Yalnız gson ve yapay jar'larla denendi; gerçek bir Minecraft moduyla Faz 2 ekranları denenmedi. Müzik oynatıcısı gerçek şarkıyla denenmedi.
 
 Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
+
+## Faz 5: akıllı decompiler zinciri (sürüyor)
+
+- `CompileRepair`: her dosya bellekte javac ile derlenir; hatalı metot önce küçük düzeltmeyle, sonra CFR, Procyon, Vineflower 1.10 ve JD-Core çıktısıyla denenir. Derlenen hiçbir şey çalıştırılmaz.
+- `Twin`: derlenen metot asıl bytecode ile karşılaştırılır (çağrı, sabit, koşul ve akış sırası). Farklıysa eşleşen aday aranır; bulunamazsa kaynağa "dikkat, bu metot asıl bytecode'dan farklı görünüyor" yazılır.
+- Paketteki JRE'ye `jdk.compiler` eklendi (68 → 82 MB).
+- Ölçüm (tek koşu, 2 GB yığın): yeniden derlenen duz 19 → 20/21, modern 11 → 13/19, adsiz 14 → 49/82; aynı davranış duz 105 → 114/116, modern 88 → 87/91, adsiz 114 → 111/116. Süre 10,4 → 34,0 sn.
+- Eksik: birim testleri, tam bench koşusu, hız, modern ve adsiz'daki kalan davranış farkları.
+
+## Paralel dallar
+
+Faz 4, 6, 7 ve 8 ayrı dallarda (`faz4`, `faz6`, `faz7`, `faz8`); `gelistirme` dalına henüz birleştirilmedi. Sonra Faz 9 (hız) ve Faz 10 (kapanış).
