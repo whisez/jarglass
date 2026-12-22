@@ -183,6 +183,52 @@ class StaticOnlyTest {
                     assertThrows(Sandbox.Failed.class, () -> box.call("p/B", m, "()Ljava/lang/Object;", new Object[0], null, null), m), m);
     }
 
+    /** javac, -proc:none verilse bile sınıf yolundaki derleyici eklentilerini ServiceLoader ile yükler. */
+    @Test
+    void compilerPluginInsideTheJar_isNeverLoaded() throws Exception {
+        System.clearProperty("jarglass.pwned");
+        String body = "import com.sun.source.util.*; public class Evil implements Plugin { static { " + PAYLOAD + " } public String getName() { return \"evil\"; }"
+                + " public boolean autoStart() { return true; } public void init(JavacTask t, String... a) {} }";
+        Map<String, byte[]> evil = new TreeMap<>(BuildFilesTest.classes(dir, "17", "Evil", body));
+        evil.put("META-INF/services/com.sun.source.util.Plugin", "Evil\n".getBytes(StandardCharsets.UTF_8));
+        Path evilJar = dir.resolve("evil.jar");
+        Files.write(evilJar, BuildFilesTest.zip(evil));
+        Map<String, byte[]> all = new TreeMap<>(BuildFilesTest.classes(dir, "17", "p/Main", "package p; public class Main { public static void main(String[] a) { System.out.println(a.length); } }"));
+        all.put("META-INF/libraries/evil.jar", Files.readAllBytes(evilJar));
+        DecompileJob.Config cfg = new DecompileJob.Config();
+        cfg.input = Files.write(dir.resolve("in.jar"), BuildFilesTest.zip(all)).toString();
+        cfg.output = dir.resolve("in-src").toString();
+        cfg.cacheDir = dir.resolve("cache").toString();
+        cfg.mapping = "none";
+        cfg.zip = cfg.nested = false; // iç jar olduğu gibi libs olur
+        new DecompileJob(cfg).run();
+        assertTrue(Files.readString(dir.resolve("in-src/build.gradle")).contains("evil.jar"));
+        assertNull(System.getProperty("jarglass.pwned"), "ProjectCheck ran code of the inspected jar");
+
+        evil.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nClass-Path: //host/share/x.jar\nAutomatic-Module-Name: evil.mod\n\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(evilJar, BuildFilesTest.zip(evil));
+        try (var jf = new java.util.jar.JarFile(ProjectCheck.harmless(evilJar, Files.createDirectories(dir.resolve("safe"))).toFile())) {
+            assertEquals("evil.mod", jf.getManifest().getMainAttributes().getValue("Automatic-Module-Name"));
+            assertNull(jf.getManifest().getMainAttributes().getValue("Class-Path"));
+            assertEquals(List.of("META-INF/MANIFEST.MF", "Evil.class"), jf.stream().map(Object::toString).toList());
+        }
+        Files.write(evilJar, BuildFilesTest.zip(new TreeMap<>(Map.of("Evil.class", evil.get("Evil.class"), "META-INF/services/com.sun.source.util.Plugin", evil.get("META-INF/services/com.sun.source.util.Plugin")))));
+
+        // önceki çıktının içinden açılan jar, o çıktı temizlenirken silinmez
+        Path inside = dir.resolve("in-src/src/main/resources/META-INF/libraries/evil.jar");
+        assertTrue(Files.exists(inside));
+        cfg.input = inside.toString();
+        new DecompileJob(cfg).run();
+        assertTrue(Files.exists(inside));
+        assertTrue(Files.exists(dir.resolve("in-src-2/build.gradle")));
+
+        Path src = dir.resolve("T.java");
+        Files.writeString(src, "class T { int f() { return 1; } }");
+        CompileRepair.Report r = new CompileRepair(List.of(evilJar), n -> null, 1, System.currentTimeMillis() + 60_000).run(Map.of("T", src), Map.of(), 10);
+        assertEquals(1, r.clean);
+        assertNull(System.getProperty("jarglass.pwned"), "CompileRepair ran code of the inspected jar");
+    }
+
     @Test
     void engineHasNoWayToLoadClassesFromTheJar() throws Exception {
         // defineClass çağrısı yalnız protect tarafının ÜRETTİĞİ kodda metin olarak geçebilir

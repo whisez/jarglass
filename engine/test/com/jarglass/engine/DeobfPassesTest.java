@@ -181,6 +181,24 @@ class DeobfPassesTest {
         assertEquals(List.of("next"), ran);
     }
 
+    /** "dup; iadd" elli kez: ifade ağacının boyutu int'e sığmaz, sınır yine de tutmalı. */
+    @Test
+    void anExpressionThatDoublesItself_doesNotHangTheFolding() {
+        MethodNode m = new MethodNode(Opcodes.ACC_STATIC, "f", "(I)I", null, null);
+        LabelNode end = new LabelNode();
+        m.visitVarInsn(Opcodes.ILOAD, 0);
+        for (int i = 0; i < 63; i++) { m.visitInsn(Opcodes.DUP); m.visitInsn(Opcodes.IADD); }
+        m.instructions.add(new JumpInsnNode(Opcodes.IFEQ, end));
+        m.visitInsn(Opcodes.ICONST_1);
+        m.visitInsn(Opcodes.IRETURN);
+        m.instructions.add(end);
+        m.visitInsn(Opcodes.ICONST_0);
+        m.visitInsn(Opcodes.IRETURN);
+        m.maxStack = 2;
+        m.maxLocals = 1;
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> Opaque.fold("p/A", m, Map.of(), new Opaque.Stats()));
+    }
+
     @Test
     void order_isTheOneAsked_andStepsLeftOutDoNotRun() {
         DeobfPasses.Totals t = deobf(compile("A", PLAIN, true), "fold", "nosuchstep", "calls", "fold");
