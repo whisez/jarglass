@@ -151,7 +151,7 @@ final class Opaque {
         Ex(int size, Object c, boolean isNull) { this.op = 0; this.size = size; this.c = c; this.a = null; this.b = null; this.nodes = 1; this.isNull = isNull; }
         Ex(int op, int size, Ex a, Ex b) {
             this.op = op; this.size = size; this.c = null; this.a = a; this.b = b; this.isNull = false;
-            this.nodes = 1 + a.nodes + (b == null ? 0 : b.nodes);
+            this.nodes = Math.min(MAX_NODES + 1, 1 + a.nodes + (b == null ? 0 : b.nodes)); // "dup; iadd" doubles it every time
         }
         Integer num() { return c instanceof Integer i ? i : null; }
     }

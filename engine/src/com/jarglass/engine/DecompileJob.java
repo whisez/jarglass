@@ -286,7 +286,7 @@ public final class DecompileJob {
             out = input.resolveSibling(base + "-src");
         }
         if (Files.exists(out) && !isEmptyDir(out)) {
-            if (Files.exists(out.resolve(".jarglass"))) {
+            if (Files.exists(out.resolve(".jarglass")) && !input.startsWith(out)) { // a jar opened from an earlier output must survive
                 Out.info("Önceki çıktı temizleniyor");
                 deleteTree(out);
                 Files.deleteIfExists(out.resolveSibling(out.getFileName() + ".zip"));
