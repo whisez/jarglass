@@ -145,7 +145,7 @@ input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
 .drop:hover, .drop:focus-visible { border-color: var(--accent-text); background: var(--raise); }
 .drop-stage { flex: 1; min-height: 110px; width: 100%; }
 html[data-scene="off"] .drop { justify-content: center; padding-bottom: var(--s4); }
-.drop-text { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); padding: 14px 22px; display: flex; flex-direction: column; gap: var(--s2); align-items: center; max-width: 100%; }
+.drop-text { background: color-mix(in srgb, var(--panel-solid) 90%, transparent); border: 1px solid var(--line); border-radius: var(--r-l); padding: 14px 22px; display: flex; flex-direction: column; gap: var(--s2); align-items: center; max-width: 100%; }
 .drop h1 { font-size: 26px; }
 .drop p { margin: 0; color: var(--text-2); }
 .recents h2 { font-size: var(--fs-s); font-weight: 600; color: var(--text-2); margin: 0 0 var(--s2); }

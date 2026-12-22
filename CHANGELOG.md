@@ -3,7 +3,7 @@
 ## Yayımlanmamış
 
 **Arayüz**
-- Yıldız efekti kaldırıldı, yerine 3B cam arka plan geldi. Yan menü yazıları her zaman görünür.
+- Yıldız efekti kaldırıldı, yerine blok vadisi üstünde duran cam küplü 3B arka plan geldi; iş ilerledikçe bloklar yanıyor. Yan menü yazıları her zaman görünür.
 - Çalışma ekranı, Kod Gezgini (sekmeler, tanıma git, arama, yan yana görünüm) ve sürüm karşılaştırma eklendi.
 
 - Uygulama tek pencere açıyor, görev çubuğunda kendi simgesi görünüyor.

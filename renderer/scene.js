@@ -1,4 +1,5 @@
-// 3D arka plan: cam katmanlardan oluşan bir küp ("jar"). Açıldıkça içindeki küçük küpler (sınıflar) dışarı çıkar.
+// 3D arka plan: bloklardan bir vadinin üstünde duran, cam katmanlı bir küp ("jar"). Açıldıkça içindeki küçük küpler
+// (sınıflar) dışarı çıkar, vadideki bloklar da ilerleme kadar yanar.
 // app.js -> window.jgScene durumunu okur. Pencere arkadayken, kod okunurken ya da kapalıyken hiçbir kare çizilmez.
 import * as THREE from './vendor/three.module.min.js';
 
@@ -13,6 +14,9 @@ const CLASSES = 18;
 const LAYER_H = 0.27;
 const GAP = 0.07;
 const FRAME = 1000 / 60;
+const COLS = 40;           // vadi: genişlik x derinlik
+const ROWS = 30;
+const CELL = 0.86;
 // kalite basamakları: ekran kartı yetişemezse sırayla aşağı inilir
 const LEVELS = [
   { px: 0.7, glass: false }, { px: 1, glass: false }, { px: 1, glass: true }, { px: 1.5, glass: true },
@@ -90,6 +94,71 @@ function rim(material, line) {
   material.customProgramCacheKey = () => line;
 }
 
+/** Uzaktaki nesne düz bir renge değil, arkasındaki gerçek zemine karışır; ufuk çizgisi böylece kaybolur. */
+function sink(sh, u) {
+  sh.uniforms.uBack = u.uBack;
+  sh.uniforms.uSize = u.uSize;
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform sampler2D uBack;\nuniform vec2 uSize;')
+    .replace('#include <fog_fragment>', `
+      float far = smoothstep(fogNear, fogFar, vFogDepth);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(texture2D(uBack, gl_FragCoord.xy / uSize).rgb, 1.0)).rgb, far);`);
+}
+
+/** Vadi: ortası alçak, yanlara ve uzağa doğru yükselen bloklar. Dalga ve ışık ekran kartında hesaplanır. */
+function makeValley(u) {
+  const geo = roundedBox(CELL * 0.93, 7, CELL * 0.93, 0.075, 2);
+  geo.translate(0, -3.5, 0);
+  const seed = new Float32Array(COLS * ROWS);
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.3, metalness: 0.3, dithering: true });
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sink(sh, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        attribute float seed;
+        uniform float uTime, uBeat;
+        uniform vec2 uHand;
+        varying float vDeep, vSeed, vNear;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vec2 cell = instanceMatrix[3].xz;
+        float wave = sin(cell.x * 0.42 + uTime * 0.55) * 0.17 + sin(cell.y * 0.36 - uTime * 0.42 + cell.x * 0.18) * 0.2;
+        vNear = exp(-dot(cell - uHand, cell - uHand) * 0.16);
+        vDeep = -transformed.y;
+        vSeed = seed;
+        transformed.y += wave + vNear * 0.42 + uBeat * 0.14 * sin(seed * 40.0);`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float uTime, uLit, uDay;
+        uniform vec3 uGlow;
+        varying float vDeep, vSeed, vNear;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float lit = smoothstep(uLit, uLit - 0.03, vSeed) * (0.72 + 0.28 * sin(uTime * 0.9 + vSeed * 90.0));
+        diffuseColor.rgb *= 1.0 - 0.85 * lit;            // yanan blok kendi rengini verir, beyaza kaçmaz
+        // blokların arasına inen ışık azalır
+        diffuseColor.rgb *= mix(mix(0.12, 0.5, uDay), 1.0, exp(-max(vDeep - 0.05, 0.0) * 1.5));`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        float top = exp(-max(vDeep, 0.0) * 1.7);
+        totalEmissiveRadiance += uGlow * (lit * (top + 0.05) + vNear * top * 0.1);`);
+  };
+  const mesh = new THREE.InstancedMesh(geo, mat, COLS * ROWS);
+  const m = new THREE.Matrix4();
+  const rnd = (i) => { const x = Math.sin(i * 127.1 + 11.7) * 43758.5453; return x - Math.floor(x); };
+  for (let i = 0; i < COLS * ROWS; i++) {
+    const x = ((i % COLS) - (COLS - 1) / 2) * CELL;
+    const z = 2.4 - Math.floor(i / COLS) * CELL;
+    const side = Math.max(0, Math.abs(x) - 2.6);
+    seed[i] = rnd(i);
+    m.makeTranslation(x, 0.17 * side ** 1.42 + (rnd(i + 5000) - 0.5) * (0.35 + side * 0.13), z);
+    mesh.setMatrixAt(i, m);
+  }
+  geo.setAttribute('seed', new THREE.InstancedBufferAttribute(seed, 1));
+  mesh.frustumCulled = false;
+  mesh.position.y = -3.35;
+  mesh.rotation.x = 0.1;                             // uzağa doğru yükselir: blokların üstü görünür
+  return { mesh, geo, mat };
+}
+
 function build() {
   const canvas = document.createElement('canvas');
   // yazılımla çizilen WebGL işlemciyi yorar; o durumda sabit arka plan daha iyi
@@ -114,7 +183,7 @@ function build() {
   const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.95, LAYER_H * 0.8, 1.95));
   const edge = new THREE.LineBasicMaterial();
   const plain = plainGlass(0.24);
-  const far = plainGlass(0.1);
+  const far = new THREE.MeshStandardMaterial({ roughness: 0.16, metalness: 0.35, dithering: true });
   const inner = new THREE.MeshStandardMaterial({ roughness: 0.22, metalness: 0.1 });
 
   const slabs = Array.from({ length: LAYERS }, () => { const m = new THREE.Mesh(slabGeo, plain); m.add(new THREE.LineSegments(edgeGeo, edge)); jar.add(m); return m; });
@@ -126,10 +195,17 @@ function build() {
     a: i * 2.39996, layer: i % (LAYERS - 1), r: 1.5 + ((i * 7) % 11) / 11 * 1.15, size: 0.12 + ((i * 5) % 7) / 7 * 0.12, sp: 0.05 + ((i * 3) % 5) / 5 * 0.05,
   }));
 
-  // uzaktaki sis içinde duran büyük cam küpler: derinlik
-  const back = [[-6.2, 2.4, -9, 1.7], [6.6, -2.7, -11, 2.4], [5.4, 3.5, -14, 2], [-5.2, -3.6, -13, 2.2]].map(([x, y, z, s], i) => {
+  const u = { uBack: { value: null }, uSize: { value: new THREE.Vector2(1, 1) }, uTime: { value: 0 }, uBeat: { value: 0 }, uHand: { value: new THREE.Vector2(0, -4) },
+    uLit: { value: 0 }, uDay: { value: 0 }, uGlow: { value: new THREE.Color() } };
+  const valley = makeValley(u);
+  scene.add(valley.mesh);
+  far.onBeforeCompile = (sh) => sink(sh, u);
+
+  // vadinin üstünde, farklı uzaklıklarda süzülen bloklar: derinlik
+  const back = [[-4.3, 2.1, -3, 0.62], [5.1, 1.5, -4.5, 0.8], [-7.4, 3.3, -9, 1.25], [7.6, 3.9, -10, 1.5], [2.6, 4.5, -13, 1.1], [-3.2, 4.4, -15, 1.3], [10.5, 1.9, -14, 1.7]].map(([x, y, z, s], i) => {
     const m = new THREE.Mesh(cubeGeo, far);
     m.position.set(x, y, z);
+    m.userData.y = y;
     m.scale.setScalar(s);
     m.rotation.set(0.5 + i, 0.7 * i, 0.2);
     scene.add(m);
@@ -149,11 +225,11 @@ function build() {
   });
 
   return {
-    canvas, renderer, scene, camera, jar, slabs, cubes, orbits, back, key, glow,
-    mats: { refract, plain, far, inner, edge }, geos: [slabGeo, cubeGeo, edgeGeo], env: null, bg: null,
+    canvas, renderer, scene, camera, jar, slabs, cubes, orbits, back, key, glow, u, valley,
+    mats: { refract, plain, far, inner, edge, valley: valley.mat }, geos: [slabGeo, cubeGeo, edgeGeo, valley.geo], env: null, bg: null,
     level: -1, top: 0, slow: 0, sampleT: 0, sampleN: 0, due: 0, last: 0,
     // yumuşatılmış değerler
-    v: { open: 0, dim: 0, err: 0, x: 0, y: 0, s: 1, px: 0, py: 0, spin: 0.5, t: 0, placed: false }, layerOpen: new Array(LAYERS).fill(0),
+    v: { open: 0, dim: 0, err: 0, x: 0, y: 0, s: 1, px: 0, py: 0, spin: 0.5, t: 0, lit: 0, placed: false }, layerOpen: new Array(LAYERS).fill(0),
     accentKey: '',
   };
 }
@@ -167,6 +243,7 @@ function teardown() {
   r.geos.forEach((g) => g.dispose());
   Object.values(r.mats).forEach((m) => m.dispose());
   r.cubes.dispose();
+  r.valley.mesh.dispose();
   r.env?.dispose();
   r.bg?.dispose();
   r.renderer.dispose();
@@ -183,31 +260,48 @@ function paint() {
   R.env?.dispose();
   R.env = makeEnv(R.renderer);
   R.scene.environment = R.env.texture;
-  R.scene.fog = new THREE.Fog(bg, 11, day ? 30 : 27);
+  R.scene.fog = new THREE.Fog(bg, 11, 33);
   R.renderer.toneMappingExposure = day ? 1.05 : 1;
 
-  // zemin: CSS arka planıyla aynı renk + camın arkasında hafif bir ışık
+  // gökyüzü: CSS arka planıyla aynı renk + ufukta, vadinin bittiği yerde yayılan ışık
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = 512;
   const g = c.getContext('2d');
   g.fillStyle = '#' + bg.getHexString();
-  g.fillRect(0, 0, 256, 256);
-  const a = accent(day ? 0.62 : 0.42);
-  const rg = g.createRadialGradient(150, 92, 0, 150, 92, 165);
-  const rgb = a.getStyle().replace('rgb(', '').replace(')', '');
-  rg.addColorStop(0, `rgba(${rgb},${day ? 0.34 : 0.3})`);
-  rg.addColorStop(1, `rgba(${rgb},0)`);
-  g.fillStyle = rg;
-  g.fillRect(0, 0, 256, 256);
+  g.fillRect(0, 0, 512, 512);
+  const pool = (x, y, rx, ry, l, alpha) => {
+    const rgb = accent(l).getStyle().replace('rgb(', '').replace(')', '');
+    const rg = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    rg.addColorStop(0, `rgba(${rgb},${alpha})`);
+    rg.addColorStop(0.45, `rgba(${rgb},${alpha * 0.36})`);
+    rg.addColorStop(1, `rgba(${rgb},0)`);
+    g.setTransform(rx, 0, 0, ry, x, y);
+    g.fillStyle = rg;
+    g.fillRect(-1, -1, 2, 2);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  };
+  pool(300, 232, 400, 210, day ? 0.64 : 0.4, day ? 0.55 : 0.42);
+  pool(300, 238, 230, 90, day ? 0.8 : 0.58, day ? 0.5 : 0.34);
+  // 8 bitlik geçişte bant oluşmasın
+  const im = g.getImageData(0, 0, 512, 512);
+  for (let i = 0; i < im.data.length; i += 4) { const n = Math.random() * 3 - 1.5; im.data[i] += n; im.data[i + 1] += n; im.data[i + 2] += n; }
+  g.putImageData(im, 0, 0);
   R.bg?.dispose();
   R.bg = new THREE.CanvasTexture(c);
   R.bg.colorSpace = THREE.SRGBColorSpace;
   R.scene.background = R.bg;
+  R.u.uBack.value = R.bg;
+  R.u.uDay.value = day ? 1 : 0;
+  R.mats.valley.color.copy(day ? accent(0.8, 0.8) : accent(0.1, 0.75));
+  R.mats.valley.envMapIntensity = day ? 0.8 : 0.34;
 
   R.mats.refract.color.copy(day ? accent(0.88, 0.8) : new THREE.Color(0xffffff));
+  R.mats.refract.side = day ? THREE.FrontSide : THREE.DoubleSide;
+  R.mats.refract.needsUpdate = true;
   R.mats.refract.iridescence = day ? 0.05 : 0.35;
   R.mats.plain.color.copy(accent(day ? 0.55 : 0.72, 0.6));
-  R.mats.far.color.copy(accent(0.6, 0.5));
+  R.mats.far.color.copy(day ? accent(0.76, 0.85) : accent(0.2, 0.8));
+  R.mats.far.envMapIntensity = day ? 0.9 : 0.6;
   R.key.intensity = day ? 2.2 : 1.6;
   R.accentKey = accentKey();
 }
@@ -228,6 +322,7 @@ function resize() {
   R.renderer.setSize(innerWidth, innerHeight, false);
   R.camera.aspect = innerWidth / innerHeight;
   R.camera.updateProjectionMatrix();
+  R.renderer.getDrawingBufferSize(R.u.uSize.value);
 }
 
 // ---------------------------------------------------------------- kare
@@ -311,7 +406,7 @@ function draw(dt) {
   R.jar.rotation.set(0.46 + v.py * 0.05, v.spin + v.px * 0.09, 0);
   R.camera.position.x = v.px * 0.18;
   R.camera.position.y = -v.py * 0.12;
-  R.back.forEach((m, i) => { m.rotation.y = 0.7 * i + v.t * 0.02; });
+  R.back.forEach((m, i) => { m.rotation.y = 0.7 * i + v.t * 0.05; m.rotation.x = 0.5 + i + v.t * 0.03; m.position.y = m.userData.y + Math.sin(v.t * 0.35 + i * 1.9) * 0.16; });
 
   tmp.c.set(light.matches ? 0xd9485f : 0xff7d8f);
   const base = accent(light.matches ? 0.48 : 0.6).lerp(tmp.c, v.err);
@@ -320,6 +415,13 @@ function draw(dt) {
   R.mats.refract.attenuationColor.copy(accent(light.matches ? 0.7 : 0.74, 0.7)).lerp(tmp.c, v.err * 0.7);
   R.mats.edge.color.copy(base).multiplyScalar(light.matches ? 0.9 : 0.75);
   R.mats.refract.emissive.copy(base).multiplyScalar(light.matches ? 0.05 : 0.16);
+  R.u.uTime.value = v.t;
+  R.u.uBeat.value = beat;
+  R.u.uGlow.value.copy(accent(light.matches ? 0.5 : 0.46, 1.1)).lerp(tmp.c, v.err).multiplyScalar(light.matches ? 0.75 : 1.1);
+  // boştayken birkaç blok yanar; iş sürerken yananların payı ilerlemeyi gösterir
+  v.lit = ease(v.lit, run ? 0.03 + S.progress * 0.5 : S.mode === 'done' ? 0.3 : S.mode === 'error' ? 0.16 : 0.055, 1.6);
+  R.u.uLit.value = v.lit;
+  R.u.uHand.value.set(v.px * 6.5, -4.5 + v.py * 4);
   R.glow.color.copy(base);
   R.glow.position.set(v.x, v.y + 0.3, 1.6);
 
