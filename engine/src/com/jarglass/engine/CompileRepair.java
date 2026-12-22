@@ -490,22 +490,32 @@ final class CompileRepair {
 
     /** The file compiles, but some methods do not do what the original does: take each from the donor if that is closer. */
     private void align(Item it, String donor, String engine, Report rep) {
-        Set<String> keys = membersOf(it.text, it.twin);
-        int taken = 0, before = it.twin.differences().size();
-        for (String k : keys) {
-            if (taken > 20 || System.currentTimeMillis() > deadline) break;
-            MethodSplicer.Result r = AstMethodSplicer.trySplice(it.text, donor, engine, m -> m.key.equals(k));
-            if (r == null || r.replaced == 0) continue;
+        int before = it.twin.differences().size(), taken = 0;
+        Set<String> take = membersOf(it.text, it.twin);
+        // all at once first; what the compiler or the comparison rejects is left out of the next try
+        for (int round = 0; round < 3 && !take.isEmpty() && System.currentTimeMillis() < deadline; round++) {
+            Set<String> now = take;
+            MethodSplicer.Result r = AstMethodSplicer.trySplice(it.text, donor, engine, m -> now.contains(m.key));
+            if (r == null || r.replaced == 0) break;
             Verdict v = judge(it.name, r.text);
-            if (!v.complaints.isEmpty()) continue;
-            Twin.Result t = Twin.compare(v.classes, original);
-            // a method that is only a little less wrong is no reason to mix two styles in one file
-            int now = t.size(), was = it.odd();
-            boolean solved = t.differences().size() < it.twin.differences().size();
-            if (t.methods() < it.twin.methods() || !solved && now * 2 > was || now > was) continue;
-            it.text = r.text;
-            it.twin = t;
-            taken++;
+            Set<String> bad;
+            if (!v.complaints.isEmpty()) {
+                bad = membersAt(r.text, v.complaints).keySet();
+            } else {
+                Twin.Result t = Twin.compare(v.classes, original);
+                Map<String, Integer> was = weights(it.text, it.twin), is = weights(r.text, t);
+                bad = new HashSet<>();
+                // a method that is only a little less wrong is no reason to mix two styles in one file
+                for (String k : now) if (is.getOrDefault(k, 0) * 2 > was.getOrDefault(k, 0)) bad.add(k);
+                if (bad.isEmpty() && t.methods() >= it.twin.methods() && t.size() < it.odd()) {
+                    it.text = r.text;
+                    it.twin = t;
+                    taken = r.replaced;
+                    break;
+                }
+            }
+            take = new HashSet<>(now);
+            if (!take.removeAll(bad)) break;
         }
         if (taken == 0) return;
         save(it);
@@ -526,6 +536,14 @@ final class CompileRepair {
         Set<String> r = new HashSet<>();
         for (AstMethodSplicer.Member m : members(text))
             for (Twin.Difference d : t.differences()) if (d.line() - 1 >= m.declLine && d.line() - 1 <= m.endLine) r.add(m.key);
+        return r;
+    }
+
+    /** Member key -> how much of it differs. */
+    private static Map<String, Integer> weights(String text, Twin.Result t) {
+        Map<String, Integer> r = new HashMap<>();
+        for (AstMethodSplicer.Member m : members(text))
+            for (Twin.Difference d : t.differences()) if (d.line() - 1 >= m.declLine && d.line() - 1 <= m.endLine) r.merge(m.key, d.size(), Integer::sum);
         return r;
     }
 
