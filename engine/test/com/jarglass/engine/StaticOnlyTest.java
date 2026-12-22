@@ -92,6 +92,15 @@ class StaticOnlyTest {
         assertTrue(constants(c.get("p/A"), "use").contains("gizli"));
     }
 
+    @Test
+    void onlyForwardingAccessConstructors_stayHidden() throws Exception {
+        ClassNode cn = compile(Map.of("p/N", "package p; public class N { static class I { final long v; private I(long v,String s){this.v=v;} } static Object f(){ return new I(3L,null){}; } static Object g(){ return new I(1L,\"a\"); } }")).get("p/N$I");
+        MethodNode access = cn.methods.stream().filter(m -> m.name.equals("<init>") && (m.access & Opcodes.ACC_SYNTHETIC) != 0).findFirst().orElseThrow();
+        assertTrue(Hygiene.isAccessConstructor(cn.name, access));
+        access.instructions.insertBefore(access.instructions.getLast(), new InsnNode(Opcodes.NOP));
+        assertFalse(Hygiene.isAccessConstructor(cn.name, access), "extra code must stay visible");
+    }
+
     private static final String KEY_IFACE = "package p; public interface G { long a(long x); }";
     private static final String KEY_IMPL = "package p; public class K implements G { final long s; K(long s){this.s=s;} public long a(long x){return s^x;}"
             + " public int hashCode(){return (int)(s^(s>>>32));} public boolean equals(Object o){return o instanceof K && ((K)o).s==s;} }";

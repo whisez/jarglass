@@ -163,6 +163,7 @@ final class Hygiene {
         ClassNode cn = new ClassNode();
         cr.accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         for (MethodNode m : cn.methods) {
+            if (isAccessConstructor(cn.name, m)) { out.add(m.name + m.desc); continue; }
             if ((m.access & Opcodes.ACC_BRIDGE) == 0 || (m.access & Opcodes.ACC_SYNTHETIC) == 0) continue;
             if ((m.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) != 0 || m.name.startsWith("<")) continue;
             int real = 0, forwards = 0;
@@ -174,6 +175,32 @@ final class Hygiene {
             if (forwards == 1 && real <= 3 + 3 * Type.getArgumentTypes(m.desc).length) out.add(m.name + m.desc);
         }
         return out;
+    }
+
+    /**
+     * {@code Outer(args, Outer$1)}: javac (before nestmates) adds it so another class of the nest can reach a private
+     * constructor. It only forwards to {@code this(args)} and drops the marker; printed, its parameter type has no
+     * name in source. Anything that does more than forward is somebody's real code and is shown.
+     */
+    static boolean isAccessConstructor(String owner, MethodNode m) {
+        if (!m.name.equals("<init>") || (m.access & Opcodes.ACC_SYNTHETIC) == 0) return false;
+        Type[] args = Type.getArgumentTypes(m.desc);
+        if (args.length == 0 || !args[args.length - 1].getDescriptor().matches("L.+\\$\\d+;")) return false;
+        String target = Type.getMethodDescriptor(Type.VOID_TYPE, java.util.Arrays.copyOf(args, args.length - 1));
+        int expected = -1, slot = 0; // -1 = this, then each argument in order, then the call, then return
+        for (AbstractInsnNode in : m.instructions) {
+            if (in.getOpcode() < 0) continue;
+            if (expected < args.length - 1) {
+                int load = expected < 0 ? Opcodes.ALOAD : args[expected].getOpcode(Opcodes.ILOAD);
+                if (!(in instanceof VarInsnNode v) || v.getOpcode() != load || v.var != slot) return false;
+                slot += expected < 0 ? 1 : args[expected].getSize();
+            } else if (expected == args.length - 1) {
+                if (!(in instanceof MethodInsnNode mi) || mi.getOpcode() != Opcodes.INVOKESPECIAL || !mi.owner.equals(owner)
+                        || !mi.name.equals("<init>") || !mi.desc.equals(target)) return false;
+            } else if (expected > args.length || in.getOpcode() != Opcodes.RETURN) return false;
+            expected++;
+        }
+        return expected == args.length + 1;
     }
 
     private static String validLocal(String n, int index) {
