@@ -86,6 +86,10 @@ public final class ProcyonFallback {
                 return DIGIT_NAME.matcher(name).matches() ? MEM + name : name;
             }
         };
+        // most jars have no such class: do not rewrite all of them only to find that out
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile())) {
+            if (zf.stream().map(java.util.zip.ZipEntry::getName).noneMatch(n -> n.endsWith(".class") && !markClass(n.substring(0, n.length() - 6)).equals(n.substring(0, n.length() - 6)))) return false;
+        }
         boolean any = false;
         try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile());
              java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(out))) {

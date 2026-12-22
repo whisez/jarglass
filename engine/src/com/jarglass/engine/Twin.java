@@ -42,22 +42,79 @@ final class Twin {
                 MethodNode r = bm.get(m.name + m.desc);
                 if (r == null || m.instructions.size() > MAX_INSNS || r.instructions.size() > 2 * MAX_INSNS) continue;
                 methods++;
-                Set<String> x = new HashSet<>(), y = new HashSet<>();
+                Names names = new Names();
+                Facts x = new Facts(names), y = new Facts(names);
                 // captured values are stored before super() by the compiler and behind it in source; that is no difference
                 Set<String> early = new HashSet<>();
                 storedBeforeSuper(a, m, early);
                 storedBeforeSuper(b, r, early);
                 describe(a, m, am, x, 0, early);
                 describe(b, r, bm, y, 0, early);
-                Set<String> lost = new TreeSet<>(x), extra = new TreeSet<>(y);
-                lost.removeAll(y);
-                extra.removeAll(x);
-                if (lost.isEmpty() && extra.isEmpty()) continue;
-                out.add(new Difference(b.name, m.name, firstLine(r), lost.size() + extra.size(),
-                        (lost.isEmpty() ? "fazla: " + extra.iterator().next() : "eksik: " + lost.iterator().next())));
+                x.close();
+                y.close();
+                long[] lost = x.without(y), extra = y.without(x);
+                if (lost.length + extra.length == 0) continue;
+                out.add(new Difference(b.name, m.name, firstLine(r), lost.length + extra.length,
+                        lost.length == 0 ? "fazla: " + names.first(extra) : "eksik: " + names.first(lost)));
             }
         }
         return new Result(methods, out);
+    }
+
+    /** Events as numbers: the same few names come back in thousands of facts. */
+    private static final class Names {
+        private static final int BITS = 21, MASK = (1 << BITS) - 1;
+        final Map<String, Integer> ids = new HashMap<>();
+        final List<String> text = new ArrayList<>(List.of(""));
+        int id(String s) {
+            Integer i = ids.get(s);
+            if (i != null) return i;
+            text.add(s);
+            ids.put(s, text.size() - 1);
+            return text.size() - 1;
+        }
+        String of(long fact) {
+            String s = text.get((int) (fact >>> 2 * BITS));
+            int b = (int) (fact >>> BITS) & MASK, c = (int) fact & MASK;
+            if (b != 0) s += " → " + text.get(b);
+            return c == 0 ? s : s + " → " + text.get(c);
+        }
+        String first(long[] facts) {
+            String min = null;
+            for (long f : facts) { String s = of(f); if (min == null || s.compareTo(min) < 0) min = s; }
+            return min;
+        }
+    }
+
+    /** A set of single events, pairs and triples. */
+    private static final class Facts {
+        final Names names;
+        private long[] all = new long[256];
+        private int n;
+        Facts(Names names) { this.names = names; }
+        void add(String a) { add(names.id(a), 0, 0); }
+        void add(String a, String b) { add(names.id(a), names.id(b), 0); }
+        void add(String a, String b, String c) { add(names.id(a), names.id(b), names.id(c)); }
+        void add(int a, int b, int c) {
+            if (n == all.length) { close(); if (n > all.length / 2) all = Arrays.copyOf(all, 2 * all.length); }
+            all[n++] = (long) a << 2 * Names.BITS | (long) b << Names.BITS | c;
+        }
+        /** Sorts and drops what is there twice. */
+        void close() {
+            Arrays.sort(all, 0, n);
+            int k = 0;
+            for (int i = 0; i < n; i++) if (k == 0 || all[i] != all[k - 1]) all[k++] = all[i];
+            n = k;
+        }
+        long[] without(Facts o) {
+            long[] r = new long[n];
+            int k = 0;
+            for (int i = 0, j = 0; i < n; i++) {
+                while (j < o.n && o.all[j] < all[i]) j++;
+                if (j == o.n || o.all[j] != all[i]) r[k++] = all[i];
+            }
+            return Arrays.copyOf(r, k);
+        }
     }
 
     private static ClassNode read(byte[] b) {
@@ -80,7 +137,7 @@ final class Twin {
         }
     }
 
-    private static void describe(ClassNode cn, MethodNode m, Map<String, MethodNode> own, Set<String> out, int depth, Set<String> ignored) {
+    private static void describe(ClassNode cn, MethodNode m, Map<String, MethodNode> own, Facts out, int depth, Set<String> ignored) {
         InsnList code = m.instructions;
         int n = code.size();
         String[] event = new String[n];
@@ -126,13 +183,14 @@ final class Twin {
             then.add(label.get(i) == null ? null : follow(i, label, after));
             if (label.get(i) != null) events++;
         }
+        int[] id = new int[all];
+        for (int i = 0; i < all; i++) if (label.get(i) != null) id[i] = out.names.id(label.get(i));
         for (int i = 0; i < all; i++) {
             if (then.get(i) == null) continue;
-            String x = label.get(i) + " → ";
             for (int j = then.get(i).nextSetBit(0); j >= 0; j = then.get(i).nextSetBit(j + 1)) {
                 BitSet third = then.get(j);
-                if (third.isEmpty() || events > 1500) { out.add(x + label.get(j)); continue; }
-                for (int k = third.nextSetBit(0); k >= 0; k = third.nextSetBit(k + 1)) out.add(x + label.get(j) + " → " + label.get(k));
+                if (third.isEmpty() || events > 1500) { out.add(id[i], id[j], 0); continue; }
+                for (int k = third.nextSetBit(0); k >= 0; k = third.nextSetBit(k + 1)) out.add(id[i], id[j], id[k]);
             }
         }
     }
@@ -182,7 +240,7 @@ final class Twin {
         return r;
     }
 
-    private static String event(ClassNode cn, AbstractInsnNode in, Map<String, MethodNode> own, Set<String> out, int depth) {
+    private static String event(ClassNode cn, AbstractInsnNode in, Map<String, MethodNode> own, Facts out, int depth) {
         int op = in.getOpcode();
         if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN) return "dönüş";
         if (op == Opcodes.ATHROW) return "throw";
@@ -231,9 +289,9 @@ final class Twin {
                 else if (h.getTag() > Opcodes.H_PUTSTATIC && d.bsm.getOwner().equals("java/lang/invoke/LambdaMetafactory")) {
                     boolean named = h.getTag() == Opcodes.H_INVOKESTATIC || h.getName().equals("<init>");
                     String call = (named ? h.getOwner() + "." : "") + h.getName() + h.getDesc();
-                    if (h.getName().equals("<init>")) { out.add("başlangıç → new " + h.getOwner() + " → " + call); out.add("new " + h.getOwner() + " → " + call + " → dönüş"); }
-                    else out.add("başlangıç → " + call + " → dönüş");
-                    out.add(call + " → dönüş");
+                    if (h.getName().equals("<init>")) { out.add("başlangıç", "new " + h.getOwner(), call); out.add("new " + h.getOwner(), call, "dönüş"); }
+                    else out.add("başlangıç", call, "dönüş");
+                    out.add(call, "dönüş");
                 }
             }
             return "lambda " + d.name + " " + Type.getReturnType(d.desc);
@@ -250,7 +308,7 @@ final class Twin {
         return n instanceof MethodInsnNode c && c.owner.equals("java/lang/StringBuilder");
     }
 
-    private static void letters(AbstractInsnNode in, Set<String> out) {
+    private static void letters(AbstractInsnNode in, Facts out) {
         AbstractInsnNode n = in.getNext();
         while (!(n instanceof MethodInsnNode)) n = n.getNext();
         boolean ch = ((MethodInsnNode) n).desc.startsWith("(C)");
@@ -260,13 +318,13 @@ final class Twin {
         letters(ch && v instanceof Integer i ? String.valueOf((char) (int) i) : String.valueOf(v), out);
     }
 
-    private static void letters(String s, Set<String> out) {
+    private static void letters(String s, Facts out) {
         for (int i = 0; i < s.length(); i++) out.add("harf " + s.charAt(i));
     }
 
     private static String number(long v) { return v >= -1 && v <= 1 ? null : "sayı " + Math.abs(v); }
 
-    private static String constant(Object c, Set<String> out) {
+    private static String constant(Object c, Facts out) {
         if (c instanceof String s) { if (!s.isEmpty()) out.add("metin " + s); return null; }
         if (c instanceof Integer i) return number(i);
         if (c instanceof Long l) return number(l);

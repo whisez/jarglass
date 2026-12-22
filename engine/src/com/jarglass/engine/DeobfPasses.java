@@ -108,6 +108,7 @@ final class DeobfPasses {
 
     static Map<String, String> run(Map<String, byte[]> entries, Totals totals, List<Pass> todo) {
         Map<String, String> renames = new LinkedHashMap<>();
+        Shapes shapes = new Shapes();
         for (Pass p : todo) {
             Out.stage("remap", p.label + " çözülüyor");
             Outcome o = totals.passes.computeIfAbsent(p.id, k -> new Outcome(p.id, p.label));
@@ -117,7 +118,7 @@ final class DeobfPasses {
             Map<String, String> renamed = new LinkedHashMap<>();
             try {
                 p.step.run(entries, totals, renamed);
-                check(entries, before, renamed, o, totals.touched);
+                check(entries, before, renamed, o, totals.touched, shapes);
             } catch (Throwable t) {
                 o.error = String.valueOf(t);
                 restore(entries, before);
@@ -135,13 +136,16 @@ final class DeobfPasses {
         entries.putAll(before);
     }
 
-    private static void check(Map<String, byte[]> entries, Map<String, byte[]> before, Map<String, String> renamed, Outcome o, Set<String> touched) {
+    private static void check(Map<String, byte[]> entries, Map<String, byte[]> before, Map<String, String> renamed, Outcome o, Set<String> touched, Shapes shapes) {
         List<String> changed = new ArrayList<>();
-        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
-            byte[] old = before.get(e.getKey());
-            if (!JarContents.isClass(e.getKey()) || old == e.getValue()) continue;
+        List<Map.Entry<String, byte[]>> rewritten = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : entries.entrySet())
+            if (JarContents.isClass(e.getKey()) && before.get(e.getKey()) != e.getValue()) rewritten.add(e);
+        List<Boolean> same = rewritten.parallelStream().map(e -> before.get(e.getKey()) != null && sameCode(before.get(e.getKey()), e.getValue())).toList();
+        for (int i = 0; i < rewritten.size(); i++) {
+            Map.Entry<String, byte[]> e = rewritten.get(i);
             // written again without a real difference: the original file is the better one to keep
-            if (old != null && sameCode(old, e.getValue())) e.setValue(old);
+            if (same.get(i)) e.setValue(before.get(e.getKey()));
             else changed.add(e.getKey());
         }
         if (changed.isEmpty() && entries.size() >= before.size()) return;
@@ -153,14 +157,14 @@ final class DeobfPasses {
         }
         // undoing single classes only makes sense while every class still has its old name
         boolean single = renamed.isEmpty();
-        Set<String> lost = dangling(entries);
-        lost.removeAll(dangling(before));
+        Set<String> lost = shapes.dangling(entries);
+        lost.removeAll(shapes.dangling(before));
         if (!lost.isEmpty() && single) for (String target : lost) { String k = target.substring(0, target.indexOf(' ')) + ".class"; if (before.containsKey(k)) bad.add(k); }
         if (!bad.isEmpty() || !lost.isEmpty()) {
             if (single) {
                 for (String k : bad) entries.put(k, before.get(k));
-                Set<String> still = dangling(entries);
-                still.removeAll(dangling(before));
+                Set<String> still = shapes.dangling(entries);
+                still.removeAll(shapes.dangling(before));
                 if (!still.isEmpty()) { restore(entries, before); bad.addAll(changed); }
             } else if (!lost.isEmpty()) {
                 restore(entries, before);
@@ -168,6 +172,7 @@ final class DeobfPasses {
                 bad.addAll(changed);
             } else bad.clear(); // a renamed class that cannot be analysed is still more useful than an unreadable name
         }
+        shapes.keep(entries);
         for (String k : changed) if (!bad.contains(k)) touched.add(k);
         o.undone += bad.size();
         o.changed += Math.max(0, changed.size() - bad.size());
@@ -225,37 +230,68 @@ final class DeobfPasses {
         }
     }
 
-    /** "owner name+desc" of every member of the archive that is used but declared nowhere along its super types. */
-    private static Set<String> dangling(Map<String, byte[]> entries) {
-        Map<String, Set<String>> members = new HashMap<>();
-        Map<String, List<String>> parents = new HashMap<>();
-        List<String[]> uses = new ArrayList<>();
-        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
-            if (!JarContents.isClass(e.getKey())) continue;
+    /** What a class declares and what it uses of others: {owner, member}. */
+    private record Shape(String name, Set<String> own, List<String> parents, Set<List<String>> uses) {
+        static Shape of(byte[] b, Map<String, String> pool) {
             try {
                 ClassNode cn = new ClassNode();
-                new ClassReader(e.getValue()).accept(cn, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+                new ClassReader(b).accept(cn, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
                 Set<String> own = new HashSet<>();
-                for (MethodNode m : cn.methods) own.add(m.name + m.desc);
-                for (FieldNode f : cn.fields) own.add(f.name + " " + f.desc);
-                members.put(cn.name, own);
+                for (MethodNode m : cn.methods) own.add(once(m.name + m.desc, pool));
+                for (FieldNode f : cn.fields) own.add(once(f.name + " " + f.desc, pool));
                 List<String> up = new ArrayList<>(cn.interfaces);
                 if (cn.superName != null) up.add(cn.superName);
-                parents.put(cn.name, up);
+                Set<List<String>> uses = new HashSet<>();
                 for (MethodNode m : cn.methods)
                     for (AbstractInsnNode in : m.instructions) {
-                        if (in instanceof MethodInsnNode i) uses.add(new String[]{i.owner, i.name + i.desc});
-                        else if (in instanceof FieldInsnNode i) uses.add(new String[]{i.owner, i.name + " " + i.desc});
+                        if (in instanceof MethodInsnNode i) uses.add(use(i.owner, i.name + i.desc, pool));
+                        else if (in instanceof FieldInsnNode i) uses.add(use(i.owner, i.name + " " + i.desc, pool));
                         else if (in instanceof InvokeDynamicInsnNode d) {
-                            uses.add(new String[]{d.bsm.getOwner(), d.bsm.getName() + d.bsm.getDesc()});
-                            for (Object a : d.bsmArgs) if (a instanceof org.objectweb.asm.Handle h) uses.add(new String[]{h.getOwner(), h.getName() + (h.getTag() <= Opcodes.H_PUTSTATIC ? " " : "") + h.getDesc()});
+                            uses.add(use(d.bsm.getOwner(), d.bsm.getName() + d.bsm.getDesc(), pool));
+                            for (Object a : d.bsmArgs) if (a instanceof org.objectweb.asm.Handle h) uses.add(use(h.getOwner(), h.getName() + (h.getTag() <= Opcodes.H_PUTSTATIC ? " " : "") + h.getDesc(), pool));
                         }
                     }
-            } catch (RuntimeException ignored) {}
+                return new Shape(cn.name, own, up, uses);
+            } catch (RuntimeException e) {
+                return new Shape(null, Set.of(), List.of(), Set.of());
+            }
         }
-        Set<String> r = new HashSet<>();
-        for (String[] u : uses) if (members.containsKey(u[0]) && !declares(u[0], u[1], members, parents)) r.add(u[0] + " " + u[1]);
-        return r;
+        private static List<String> use(String owner, String member, Map<String, String> pool) { return List.of(once(owner, pool), once(member, pool)); }
+        private static String once(String s, Map<String, String> pool) { String o = pool.putIfAbsent(s, s); return o == null ? s : o; }
+    }
+
+    /** Shapes are kept from one step to the next: a step rewrites few classes, and only those are read again. */
+    private static final class Shapes {
+        private Map<byte[], Shape> known = new IdentityHashMap<>();
+        private final Map<String, String> pool = new java.util.concurrent.ConcurrentHashMap<>();
+
+        void keep(Map<String, byte[]> entries) {
+            Map<byte[], Shape> left = new IdentityHashMap<>();
+            for (byte[] b : entries.values()) { Shape s = known.get(b); if (s != null) left.put(b, s); }
+            known = left;
+        }
+
+        /** "owner name+desc" of every member of the archive that is used but declared nowhere along its super types. */
+        Set<String> dangling(Map<String, byte[]> entries) {
+            List<byte[]> classes = new ArrayList<>(), fresh;
+            for (Map.Entry<String, byte[]> e : entries.entrySet()) if (JarContents.isClass(e.getKey())) classes.add(e.getValue());
+            fresh = classes.stream().filter(b -> !known.containsKey(b)).toList();
+            List<Shape> read = fresh.parallelStream().map(b -> Shape.of(b, pool)).toList();
+            for (int i = 0; i < read.size(); i++) known.put(fresh.get(i), read.get(i));
+            Map<String, Set<String>> members = new HashMap<>();
+            Map<String, List<String>> parents = new HashMap<>();
+            Set<List<String>> uses = new HashSet<>();
+            for (byte[] b : classes) {
+                Shape s = known.get(b);
+                if (s.name == null) continue;
+                members.put(s.name, s.own);
+                parents.put(s.name, s.parents);
+                uses.addAll(s.uses);
+            }
+            Set<String> r = new HashSet<>();
+            for (List<String> u : uses) if (members.containsKey(u.get(0)) && !declares(u.get(0), u.get(1), members, parents)) r.add(u.get(0) + " " + u.get(1));
+            return r;
+        }
     }
 
     private static boolean declares(String owner, String member, Map<String, Set<String>> members, Map<String, List<String>> parents) {
