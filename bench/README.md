@@ -15,6 +15,7 @@ Seçenekler doğrudan `node bench/run.mjs` ile verilir:
 | `--yalniz duz,kotlin` | yalnız bu jar'lar |
 | `--tekrar 3` | süre ve RAM için ortanca; koşular arası çıktı farkı da aranır |
 | `--motor X.jar` | başka bir motor sürümünü ölç |
+| `--adlandir` | "Karartılmış isimleri düzelt" seçeneği açıkken ölç |
 | `--yeniden` | motoru çalıştırma, son çıktıları yeniden puanla |
 | `--kaydet` | sonucu yeni taban (`bench/baseline.json`) yap |
 

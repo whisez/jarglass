@@ -242,6 +242,7 @@
             <button class="icon-btn" id="btnCopy" title="Kopyala" aria-label="Kopyala"><svg><use href="#i-copy"/></svg></button>
             <button class="icon-btn" id="btnReveal" title="Klasörde göster" aria-label="Klasörde göster"><svg><use href="#i-folder"/></svg></button>
             <button class="icon-btn" id="btnVscode" title="VS Code'da aç" aria-label="VS Code'da aç"><svg><use href="#i-external"/></svg></button>
+            <button class="icon-btn" id="btnModInfo" title="Mod bilgisi" aria-label="Mod bilgisi"><svg><use href="#i-cube"/></svg></button>
             <button class="icon-btn" id="btnExport" title="Dosyayı dışa aktar" aria-label="Dosyayı dışa aktar" disabled><svg><use href="#i-upload"/></svg></button>
           </div>
           <div class="find-bar" id="findBar" hidden>
@@ -376,6 +377,13 @@
     <div class="code" id="diffCode"></div>
   </div>
 </div>
+<div class="bc-overlay" id="miOverlay">
+  <div class="bc-modal mi-modal glass" role="dialog" aria-modal="true" aria-labelledby="miTitle">
+    <div class="bc-head"><div class="bc-title" id="miTitle">—</div>
+      <button class="icon-btn" id="miClose" title="Kapat (Esc)" aria-label="Kapat"><svg><use href="#i-x"/></svg></button></div>
+    <div class="mi-body" id="miBody"></div>
+  </div>
+</div>
 <div class="menu glass" id="menu" role="menu" hidden></div>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
@@ -383,6 +391,7 @@
 <script src="vlist.js"></script>
 <script src="jar-screens.js"></script>
 <script src="search.js"></script>
+<script src="mod-info.js"></script>
 <script src="explorer.js"></script>
 <script src="app.js"></script>
 <script type="module" src="scene.js"></script>

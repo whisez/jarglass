@@ -49,6 +49,7 @@ final class ReportFiles {
     private final List<SourceValidationEngine.UnitReport> reports = new ArrayList<>();
     Build build;
     String mapping, minecraft;
+    ObfNames.Result obfuscated;
     int classes, written, resources;
     long durationMs;
 
@@ -570,6 +571,8 @@ final class ReportFiles {
         row(r, "Java", a.javaVersion);
         row(r, "İsim şeması", a.namespaceLabel);
         row(r, "Eşleme", mapping);
+        if (obfuscated != null && !obfuscated.rows.isEmpty())
+            row(r, "Karartılmış adlar", obfuscated.classes + " sınıf, " + obfuscated.methods + " metot, " + obfuscated.fields + " alan yeniden adlandırıldı (" + obfuscated.hinted + " tanesi koddaki ipucundan; tablo: " + DecompileJob.NAME_TABLE + ")");
         Map<String, Integer> skipped = new LinkedHashMap<>();
         for (Unit u : units) u.skippedLibs.forEach((k, v) -> skipped.merge(k, v, Integer::sum));
         if (!skipped.isEmpty()) {

@@ -320,6 +320,21 @@ handle('source:usages', async (_e, root, t) => {
   } catch (e) { return { result: null, error: e.message }; }
 });
 
+// ---- elle yeniden adlandırma ve çıktının mod bilgisi
+const isName = (s) => typeof s === 'string' && s.length <= 4000 && !s.includes('\0');
+handle('source:rename', async (_e, root, o) => {
+  if (!insideAllowed(root) || !isOutput(root) || !o || !isClassName(o.cls) || !['class', 'method', 'field'].includes(o.kind) || ![o.name, o.desc].every(isName) || !isStr(o.to, 80)) return BAD_INPUT;
+  const op = { kind: o.kind, cls: o.cls, name: o.name, desc: o.desc, to: o.to, sure: o.sure === true };
+  return renamed(await engineOnce(['rename', root, Buffer.from(JSON.stringify(op), 'utf8').toString('base64')], 'renamed', 'Ad değiştirilemedi'));
+});
+handle('source:renameUndo', async (_e, root) => (insideAllowed(root) && isOutput(root)
+  ? renamed(await engineOnce(['rename-undo', root], 'renamed', 'Ad değişikliği geri alınamadı')) : BAD_INPUT));
+function renamed(r) {
+  if (r.result && !r.result.doubt) index.call('forget', {}).catch(() => {});
+  return r;
+}
+handle('source:modInfo', (_e, root) => (insideAllowed(root) && isOutput(root) ? engineOnce(['mod-info', root], 'mod-info', 'Mod bilgisi okunamadı') : BAD_INPUT));
+
 let versionsCache = null;
 handle('engine:versions', async () => {
   if (versionsCache) return versionsCache;

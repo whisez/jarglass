@@ -5,6 +5,7 @@
 //   node bench/run.mjs --yalniz duz,kotlin
 //   node bench/run.mjs --tekrar 3        süre ve RAM: ortanca; koşular arası çıktı farkı da aranır
 //   node bench/run.mjs --motor X.jar     başka bir motor sürümünü ölç
+//   node bench/run.mjs --adlandir        "Karartılmış isimleri düzelt" seçeneği açık
 //   node bench/run.mjs --kaydet          sonucu yeni taban olarak bench/baseline.json'a yaz
 //   node bench/run.mjs --yeniden         motoru çalıştırma, bench/work içindeki son çıktıları yeniden puanla
 //
@@ -27,7 +28,7 @@ const javaArgs = createRequire(import.meta.url)(path.join(root, 'electron', 'jav
 
 // ---------------------------------------------------------------- seçenekler
 
-const opt = { tam: false, yalniz: null, tekrar: 1, motor: path.join(root, 'engine', 'build', 'engine.jar'), kaydet: false, yeniden: false, heap: '4g' };
+const opt = { tam: false, yalniz: null, tekrar: 1, motor: path.join(root, 'engine', 'build', 'engine.jar'), kaydet: false, yeniden: false, heap: '4g', adlandir: false };
 for (let i = 2; i < process.argv.length; i++) {
   const k = process.argv[i].replace(/^--/, '');
   if (!process.argv[i].startsWith('--') || !(k in opt)) fail(`Bilinmeyen seçenek: ${process.argv[i]}\nGeçerli: ${Object.keys(opt).map((o) => '--' + o).join(' ')}`);
@@ -35,6 +36,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (++i >= process.argv.length) fail(`--${k} için değer gerekli`);
   else opt[k] = k === 'tekrar' ? Math.max(1, parseInt(process.argv[i], 10) || 1) : k === 'yalniz' ? process.argv[i].split(',') : process.argv[i];
 }
+if (opt.kaydet && opt.adlandir) fail('Taban varsayılan ayarlarla alınır; --adlandir ile --kaydet birlikte kullanılmaz.');
 if (opt.kaydet && opt.yalniz) fail('--kaydet ile --yalniz birlikte kullanılmaz: taban bütün seti içermeli.');
 
 function fail(msg) { console.error(msg); process.exit(2); }
@@ -154,7 +156,7 @@ const dirOf = (j, pass) => path.join(outputs, String(pass), j.id);
 async function decompile(j, pass, probe) {
   const output = dirOf(j, pass);
   // uygulamanın varsayılan ayarları
-  const cfg = { input: j.file, output, mapping: 'auto', mcVersion: null, nested: true, cfrFallback: true, zip: true, kotlin: false, renameObfuscated: false, skipLibraries: false, deobfuscate: true, cacheDir: cache };
+  const cfg = { input: j.file, output, mapping: 'auto', mcVersion: null, nested: true, cfrFallback: true, zip: true, kotlin: false, renameObfuscated: opt.adlandir, skipLibraries: false, deobfuscate: true, cacheDir: cache };
   const args = engineArgs(['decompile', Buffer.from(JSON.stringify(cfg)).toString('base64')], `-Xmx${opt.heap}`, engineJava);
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const log = fs.createWriteStream(output + '.log');
