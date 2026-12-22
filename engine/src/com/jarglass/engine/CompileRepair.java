@@ -44,15 +44,12 @@ final class CompileRepair {
         List<Complaint> complaints;
         Twin.Result twin;       // null until the file compiles
         int oddBefore;
-        String second, secondEngine; // compiles, but does something else than the original: used only when nothing better turns up
-        Verdict secondVerdict;
-        int secondOdd, secondMethods;
         int odd() { return twin == null ? 0 : twin.size(); }
         Item(String name, Path path, String text) { this.name = name; this.path = path; this.text = text; }
     }
 
     private static final Set<String> MISSING_LIBRARY = Set.of("compiler.err.doesnt.exist", "compiler.err.cant.access", "compiler.err.cant.apply.symbol.noargs");
-    private static final int CHUNK = 40;
+    private static final int CHUNK = 40, AT_ONCE = 200;
 
     /** The verdict on one text: complaints, or the classes when there are none. */
     private record Verdict(List<Complaint> complaints, Map<String, byte[]> classes) {}
@@ -61,7 +58,7 @@ final class CompileRepair {
     private final java.util.function.Function<String, byte[]> original;
     private final int threads;
     private final long deadline;
-    private final List<StandardJavaFileManager> open = Collections.synchronizedList(new ArrayList<>());
+    private final List<StandardJavaFileManager> managers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<StandardJavaFileManager> manager;
     private final JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
     private final List<String> options = new ArrayList<>(List.of("-proc:none", "-implicit:none", "-nowarn", "-Xlint:none", "-Xmaxerrs", "100000", "-XDshould-stop.ifError=FLOW"));
@@ -81,7 +78,7 @@ final class CompileRepair {
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
-            open.add(fm);
+            managers.add(fm);
             return fm;
         });
     }
@@ -102,6 +99,7 @@ final class CompileRepair {
         if (items.isEmpty()) return rep;
         if (items.size() > limit) { rep.skipped = items.size() + " dosya, denetim sınırının (" + limit + ") üzerinde"; return rep; }
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> { Thread t = new Thread(null, r, "javac", 64L << 20); t.setDaemon(true); return t; });
+        ExecutorService helpers = Executors.newCachedThreadPool(r -> { Thread t = new Thread(null, r, "donor", 64L << 20); t.setDaemon(true); return t; });
         try {
             List<List<Item>> chunks = new ArrayList<>();
             for (int i = 0; i < items.size(); i += CHUNK) chunks.add(items.subList(i, Math.min(items.size(), i + CHUNK)));
@@ -126,12 +124,23 @@ final class CompileRepair {
                 int n = patch(it);
                 if (n > 0) { synchronized (rep) { rep.edits += n; } note(rep, it, n + " yerde düşen tür dönüşümü ya da sıra düzeltildi"); save(it); }
             });
+            // a decompiler needs a second or two just to start: with few classes left they all start at once
+            Map<String, Future<Map<String, String>>> started = new HashMap<>();
+            List<String> open = left.stream().filter(CompileRepair::open).map(it -> it.name).toList();
+            if (!open.isEmpty() && open.size() <= AT_ONCE) for (Map.Entry<String, Donor> d : donors.entrySet())
+                started.put(d.getKey(), helpers.submit(() -> d.getValue().decompile(open, deadline)));
             for (Map.Entry<String, Donor> d : donors.entrySet()) {
                 left.removeIf(it -> !open(it));
                 if (left.isEmpty() || System.currentTimeMillis() > deadline) break;
                 Map<String, Item> byName = new LinkedHashMap<>();
                 for (Item it : left) byName.put(it.name, it);
-                Map<String, String> sources = d.getValue().decompile(byName.keySet(), deadline);
+                Future<Map<String, String>> early = started.get(d.getKey());
+                Map<String, String> sources;
+                try {
+                    sources = early != null ? early.get(Math.max(1000, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS) : d.getValue().decompile(byName.keySet(), deadline);
+                } catch (InterruptedException | ExecutionException | TimeoutException e) {
+                    continue;
+                }
                 each(pool, left, it -> {
                     String s = sources.get(it.name + ".java");
                     if (s == null) return;
@@ -146,7 +155,6 @@ final class CompileRepair {
             }
             each(pool, items, it -> {
                 if (it.complaints == null) return;
-                if (!it.complaints.isEmpty() && it.second != null) accept(it, it.second, it.secondVerdict, rep, it.secondEngine, it.secondMethods, it.complaints.size());
                 if (it.odd() > 0) warnInSource(it);
             });
             for (Item it : items) {
@@ -162,7 +170,8 @@ final class CompileRepair {
             }
         } finally {
             pool.shutdownNow();
-            for (StandardJavaFileManager fm : open) try { fm.close(); } catch (IOException ignored) {}
+            helpers.shutdownNow();
+            for (StandardJavaFileManager fm : managers) try { fm.close(); } catch (IOException ignored) {}
             rep.ms = System.currentTimeMillis() - t0;
         }
         return rep;
@@ -454,14 +463,8 @@ final class CompileRepair {
                 List<Complaint> after = v.complaints;
                 Map<String, Integer> still = membersAt(r.text, after);
                 if (after.isEmpty()) {
-                    Twin.Result t = Twin.compare(v.classes, original);
-                    boolean same = membersOf(r.text, t).stream().noneMatch(take::contains);
-                    if (!same) {
-                        if (it.second == null || t.size() < it.secondOdd) {
-                            it.second = r.text; it.secondEngine = engine; it.secondVerdict = v; it.secondOdd = t.size(); it.secondMethods = r.replaced;
-                        }
-                        break;
-                    }
+                    // it compiles but does something else: a visible error on the right logic is worth more than that
+                    if (membersOf(r.text, Twin.compare(v.classes, original)).stream().anyMatch(take::contains)) break;
                 }
                 if (after.size() < it.complaints.size() && (round > 0 || Collections.disjoint(still.keySet(), take))) {
                     accept(it, r.text, v, rep, engine, r.replaced, before);
