@@ -1,6 +1,7 @@
 package com.jarglass.engine;
 
 import javax.tools.*;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.Writer;
@@ -8,7 +9,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.jar.Attributes;
+import java.util.jar.Manifest;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Tries to compile the written project as a whole, the way its build.gradle would: all sources together, only libs/ on
@@ -80,6 +85,33 @@ final class ProjectCheck {
         }
     }
 
+    /**
+     * A nested jar as the archive has it: only its classes and its module name go to javac. The rest of the manifest could
+     * send javac to any file or network share (Class-Path), and META-INF/services could name code for it to run.
+     */
+    static Path harmless(Path jar, Path dir) throws IOException {
+        JarContents in = JarContents.read(jar);
+        Path to = dir.resolve(jar.getFileName());
+        try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(to))) {
+            byte[] mf = in.entries.get("META-INF/MANIFEST.MF");
+            String module = null;
+            if (mf != null) try { module = new Manifest(new ByteArrayInputStream(mf)).getMainAttributes().getValue("Automatic-Module-Name"); } catch (IOException | RuntimeException ignored) {}
+            if (module != null) {
+                Manifest m = new Manifest();
+                m.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+                m.getMainAttributes().putValue("Automatic-Module-Name", module);
+                z.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+                m.write(z);
+            }
+            for (Map.Entry<String, byte[]> e : in.entries.entrySet()) {
+                if (!JarContents.isClass(e.getKey())) continue;
+                z.putNextEntry(new ZipEntry(e.getKey()));
+                z.write(e.getValue());
+            }
+        }
+        return to;
+    }
+
     private static void compile(JavaCompiler javac, BuildFiles.Project p, List<Path> files, Path out, int release, Path main, Result r) throws IOException {
         if (files.isEmpty()) return;
         Files.createDirectories(out);
@@ -93,10 +125,12 @@ final class ProjectCheck {
         try (StandardJavaFileManager fm = javac.getStandardFileManager(said, Locale.ROOT, StandardCharsets.UTF_8)) {
             List<Path> libs = new ArrayList<>();
             if (main != null && !modular) libs.add(main);
-            for (BuildFiles.Lib l : p.libs) libs.add(l.jar);
+            int n = 0;
+            for (BuildFiles.Lib l : p.libs) libs.add(p.nested.contains(l.jar) ? harmless(l.jar, Files.createDirectories(out.resolveSibling(out.getFileName() + "-lib" + n++))) : l.jar);
             // Gradle does the same: with a module-info the libraries go on the module path
             fm.setLocationFromPaths(modular ? StandardLocation.MODULE_PATH : StandardLocation.CLASS_PATH, libs);
             fm.setLocationFromPaths(StandardLocation.CLASS_OUTPUT, List.of(out));
+            CompileRepair.noPlugins(fm);
             javac.getTask(new PrintWriter(Writer.nullWriter()), fm, said, o, null, fm.getJavaFileObjectsFromPaths(files)).call();
         }
         for (Diagnostic<? extends JavaFileObject> d : said.getDiagnostics()) {

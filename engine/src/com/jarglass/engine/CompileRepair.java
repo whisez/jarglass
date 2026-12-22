@@ -91,12 +91,21 @@ final class CompileRepair {
             StandardJavaFileManager fm = javac.getStandardFileManager(null, Locale.ROOT, StandardCharsets.UTF_8);
             try {
                 fm.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath);
+                noPlugins(fm);
             } catch (IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
             managers.add(fm);
             return fm;
         });
+    }
+
+    /**
+     * Even with -proc:none javac asks the class path for compiler plugins (META-INF/services/com.sun.source.util.Plugin)
+     * and runs what it finds, unless there is a processor path. An empty one keeps the code of the archive from running.
+     */
+    static void noPlugins(StandardJavaFileManager fm) throws IOException {
+        fm.setLocationFromPaths(StandardLocation.ANNOTATION_PROCESSOR_PATH, List.of());
     }
 
     /** @param saved class -> file; files are rewritten in place when a repair is kept */
@@ -163,7 +172,7 @@ final class CompileRepair {
             helpers.shutdownNow();
             // they read the archive, which is deleted soon
             try { helpers.awaitTermination(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            for (StandardJavaFileManager fm : managers) try { fm.close(); } catch (IOException ignored) {}
+            for (StandardJavaFileManager fm : List.copyOf(managers)) try { fm.close(); } catch (IOException ignored) {}
             rep.ms = System.currentTimeMillis() - t0;
         }
         return rep;
