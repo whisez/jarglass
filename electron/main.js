@@ -30,76 +30,20 @@ const places = new Map(); // jobId -> {path, tmp}: motorun bu iş için açtığ
 const cancelled = new Set();
 const allowedRoots = new Set(); // directories the renderer may browse (decompile outputs)
 const revealable = new Set(); // bu uygulamanın ürettiği tekil dosyalar (zip, korunmuş jar)
+let quitting = false;
 
 // ---------------------------------------------------------------- java
 
-const { findJava, heapArg, engineArgs } = require('./java-args')(enginePaths);
-
-/** Runs the engine and streams every JSON line to onEvent. Resolves with the exit code. */
-function runEngine(args, onEvent, jobId, heapOverride) {
-  const usedHeap = heapOverride || heapArg(args[0], loadSettings().heapGb);
-  return new Promise((resolve) => {
-    let child;
-    try {
-      const javaBin = findJava();
-      child = spawn(javaBin, engineArgs(args, usedHeap, javaBin), { windowsHide: true, cwd: os.tmpdir() });
-    } catch (e) {
-      onEvent({ type: 'error', msg: 'Java başlatılamadı: ' + e.message });
-      resolve(1);
-      return;
-    }
-    if (jobId) jobs.set(jobId, child);
-    let buf = '';
-    let errTail = '';
-    let gotOutput = false;
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => {
-      if (!chunk.includes('\n')) { buf += chunk; return; } // tek satırlık dev JSON her parçada baştan taranmasın
-      buf += chunk;
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        try { gotOutput = true; onEvent(JSON.parse(line)); } catch { /* not ours */ }
-      }
-    });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (c) => { errTail = (errTail + c).slice(-4000); });
-    child.on('error', (e) => {
-      onEvent({ type: 'error', msg: e.code === 'ENOENT' ? 'Java bulunamadı. Lütfen Java 17+ kurun.' : e.message });
-    });
-    child.on('close', (code) => {
-      if (jobId) jobs.delete(jobId);
-      const reserveFail = /could not reserve enough space|insufficient memory|outofmemoryerror/i.test(errTail);
-      // If JVM couldn't reserve the requested heap (before doing work), auto-retry once with 2g
-      if (!heapOverride && !gotOutput && (code === 3 || reserveFail) && usedHeap !== '-Xmx2g') {
-        resolve(runEngine(args, onEvent, jobId, '-Xmx2g'));
-        return;
-      }
-      // Yarıda bellek bitti: aynı iş bir kez daha, tek tek ve (bilgisayarda yer varsa) daha geniş bellekle denenir
-      const retry = code === 3 && gotOutput && !cancelled.has(jobId) ? leanRetry(args, usedHeap) : null;
-      if (retry) {
-        cleanUp(jobId, true);
-        onEvent({ type: 'log', level: 'warn', msg: `Bellek yetmedi (${usedHeap.slice(4)}); iş ${retry.heap.slice(4)} bellek ve daha az eşzamanlı işle baştan deneniyor` });
-        resolve(runEngine(retry.args, onEvent, jobId, retry.heap));
-        return;
-      }
-      if (code === 3) onEvent({ type: 'error', msg: `Bellek yetmedi (${usedHeap.slice(4)}). Daha az program açıkken tekrar dene, Ayarlar'dan Java belleğini artır ya da "İç içe JAR'lar"ı kapat.` });
-      if (code !== 0 && code !== null) onEvent({ type: 'exit', code, stderr: errTail });
-      resolve(code);
-    });
-  });
-}
-
-function leanRetry(args, usedHeap) {
-  if (args[0] !== 'decompile') return null;
-  const cfg = JSON.parse(Buffer.from(args[1], 'base64').toString('utf8'));
-  if (cfg.lowMemory) return null;
-  const used = parseInt(usedHeap.slice(4), 10);
-  const room = Math.floor(Math.min(os.totalmem() * 0.7, os.freemem() + 2 * 1024 ** 3) / 1024 ** 3);
-  return { heap: `-Xmx${Math.max(used, Math.min(room, used * 2))}g`, args: ['decompile', Buffer.from(JSON.stringify({ ...cfg, lowMemory: true, threads: 2 }), 'utf8').toString('base64')] };
-}
+const java = require('./java-args')(enginePaths);
+const { findJava, heapArg } = java;
+const runEngine = require('./engine-runner').createRunner({
+  java,
+  wantedGb: () => loadSettings().heapGb,
+  isCancelled: (jobId) => quitting || cancelled.has(jobId),
+  beforeRetry: (jobId) => cleanUp(jobId, true),
+  onStart: (jobId, child) => jobs.set(jobId, child),
+  onEnd: (jobId) => jobs.delete(jobId),
+});
 
 /** Yarım kalan işin izlerini siler. Yalnız motorun bu iş için açtığını bildirdiği ve "tamamlanmadı" işaretli klasöre dokunur. */
 function cleanUp(jobId, removeOutput) {
@@ -237,6 +181,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  quitting = true;
   stopMediaBridge();
   for (const [id, child] of jobs) {
     // çıkışta beklemeden öldürülür ki yarım klasör silinebilsin
@@ -645,7 +590,6 @@ function startMediaBridge() {
   });
 }
 
-let quitting = false;
 function stopMediaBridge() {
   quitting = true;
   if (!media) return;
