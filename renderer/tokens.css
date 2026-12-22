@@ -1,0 +1,110 @@
+/* JarGlass tasarım değişkenleri: renk, boşluk, köşe, yazı ve süre YALNIZ burada tanımlanır.
+   Koyu/açık seçimi electron/main.js -> nativeTheme üzerinden gelir (prefers-color-scheme). */
+:root {
+  color-scheme: dark;
+  /* vurgu rengi: media.js seçilen renge / müziğe göre günceller */
+  --ah: 199; --as: 88%; --al: 62%;
+  --accent: hsl(var(--ah) var(--as) var(--al));
+  --accent-text: hsl(var(--ah) var(--as) 78%);
+  --accent-soft: hsl(var(--ah) var(--as) 60% / .18);
+  --accent-line: hsl(var(--ah) var(--as) 65% / .5);
+  --on-accent: #0a0e15;
+
+  --bg: #0b0e14;
+  --bg-glow: hsl(var(--ah) 60% 45% / .16);
+  --side: rgba(13, 17, 25, .9);
+  --panel: rgba(19, 24, 34, .8);
+  --panel-solid: #161b26;
+  --raise: rgba(255, 255, 255, .06);
+  --raise-2: rgba(255, 255, 255, .11);
+  --sink: rgba(4, 6, 10, .42);
+  --line: rgba(255, 255, 255, .11);
+  --line-2: rgba(255, 255, 255, .2);
+  --edge: rgba(255, 255, 255, .13);          /* camın üst kenar ışığı */
+  --scrim: rgba(5, 7, 11, .62);
+  --shadow: 0 8px 28px rgba(0, 0, 0, .3);
+
+  --text: #eef2f9;
+  --text-2: #c5cede;
+  --text-3: #9ca7bb;
+  --ok: #6fe3c4;
+  --warn: #f6c65b;
+  --err: #ff94a4;
+  --ok-soft: rgba(111, 227, 196, .12);
+  --warn-soft: rgba(246, 198, 91, .12);
+  --err-soft: rgba(255, 148, 164, .12);
+
+  --code-bg: #0f131b;
+  --code-gutter: #141924;
+  --code-num: #7c879c;
+  --code-text: #d7dce6;
+  --code-key: #8fc7ff;
+  --code-type: #c9d6ea;
+  --code-str: #b5d9a4;
+  --code-numlit: #ecc48d;
+  --code-com: #8b95a8;
+  --code-ann: #c8b0f0;
+  --code-hit: rgba(246, 198, 91, .32);
+  --code-hit-now: rgba(246, 198, 91, .75);
+
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
+  --r-s: 8px; --r-m: 11px; --r-l: 16px;
+  --fs-xs: 12px; --fs-s: 13px; --fs-m: 14px; --fs-l: 18px; --fs-xl: 24px;
+  --side-w: 204px;
+  --title-h: 44px;
+  --blur: blur(14px);
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+
+  --anim: 1;                                  /* Ayarlar > Animasyon süresi */
+  --t-fast: calc(150ms * var(--anim));
+  --t-med: calc(200ms * var(--anim));
+  --t-slow: calc(250ms * var(--anim));
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --accent-text: hsl(var(--ah) var(--as) 27%);
+    --accent-soft: hsl(var(--ah) var(--as) 45% / .16);
+    --accent-line: hsl(var(--ah) var(--as) 35% / .5);
+    --bg: #e8ecf2;
+    --bg-glow: hsl(var(--ah) 70% 60% / .22);
+    --side: rgba(248, 250, 253, .92);
+    --panel: rgba(255, 255, 255, .82);
+    --panel-solid: #ffffff;
+    --raise: rgba(20, 32, 54, .05);
+    --raise-2: rgba(20, 32, 54, .1);
+    --sink: rgba(20, 32, 54, .05);
+    --line: rgba(20, 32, 54, .14);
+    --line-2: rgba(20, 32, 54, .26);
+    --edge: rgba(255, 255, 255, .9);
+    --scrim: rgba(40, 50, 68, .4);
+    --shadow: 0 8px 26px rgba(30, 45, 75, .13);
+    --text: #131923;
+    --text-2: #36425a;
+    --text-3: #526078;
+    --ok: #0b6650;
+    --warn: #7d5200;
+    --err: #a91d36;
+    --ok-soft: rgba(11, 102, 80, .1);
+    --warn-soft: rgba(150, 100, 0, .12);
+    --err-soft: rgba(169, 29, 54, .09);
+    --code-bg: #fbfcfe;
+    --code-gutter: #f0f3f8;
+    --code-num: #66728a;
+    --code-text: #1d2636;
+    --code-key: #0b4fa8;
+    --code-type: #2c4a78;
+    --code-str: #2b6a1f;
+    --code-numlit: #8a4b00;
+    --code-com: #5c6980;
+    --code-ann: #6b36a8;
+    --code-hit: rgba(255, 200, 60, .45);
+    --code-hit-now: rgba(255, 170, 20, .85);
+  }
+}
+/* Hafif sahne veya sahnesiz: arka plan bulanıklığı GPU'ya yük bindirmesin, paneller daha dolu olsun */
+html:not([data-scene="high"]) { --blur: none; }

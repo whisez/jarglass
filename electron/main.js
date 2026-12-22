@@ -1,12 +1,11 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, session, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, session, desktopCapturer, screen } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
 app.setAppUserModelId('app.jarglass.decompiler');
-nativeTheme.themeSource = 'dark';
 
 const isPackaged = app.isPackaged;
 const root = isPackaged ? process.resourcesPath : path.join(__dirname, '..');
@@ -174,7 +173,8 @@ const defaultSettings = {
   skipLibraries: false,
   deobfuscate: true,
   animSpeed: 1,     // UI animation duration multiplier (0 = off)
-  bgMotion: true,   // drifting background lights
+  scene3d: 'high',  // 3D arka plan: off | low | high
+  theme: 'dark',    // dark | light | system
   outputMode: 'next', // next | custom
   outputDir: '',
   openBrowserOnDone: true,
@@ -182,20 +182,48 @@ const defaultSettings = {
 
 // ---------------------------------------------------------------- window
 
+const SETTING_CHOICES = { scene3d: ['off', 'low', 'high'], theme: ['dark', 'light', 'system'], outputMode: ['next', 'custom'] };
+
+/** Yalnız bilinen anahtarları ve doğru tipteki değerleri kabul eder (eski sürümden kalan veya bozuk ayarlar elenir). */
+function cleanSettings(raw) {
+  const out = { ...defaultSettings };
+  for (const k of Object.keys(defaultSettings)) {
+    const v = raw?.[k];
+    if (typeof v !== typeof defaultSettings[k]) continue;
+    if (SETTING_CHOICES[k] && !SETTING_CHOICES[k].includes(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+const loadSettings = () => cleanSettings(readJson(settingsFile, {}));
+
+const windowColors = () => (nativeTheme.shouldUseDarkColors ? { bg: '#0b0e14', symbol: '#d9dfea' } : { bg: '#e8ecf2', symbol: '#1d2636' });
+function applyTheme(theme) {
+  nativeTheme.themeSource = theme;
+}
+nativeTheme.on('updated', () => {
+  if (!win || win.isDestroyed()) return;
+  const c = windowColors();
+  win.setBackgroundColor(c.bg);
+  if (process.platform === 'win32') win.setTitleBarOverlay({ color: '#00000000', symbolColor: c.symbol, height: 44 });
+});
+
 function createWindow() {
-  const isWin11 = process.platform === 'win32' && Number(os.release().split('.')[2] || 0) >= 22000;
+  applyTheme(loadSettings().theme);
+  const c = windowColors();
+  // Küçük ekran + yüksek Windows ölçeğinde (ör. 1366x768 %150 = 911x512) pencere ekrana sığmalı.
+  const area = screen.getPrimaryDisplay().workAreaSize;
   win = new BrowserWindow({
-    width: 1320,
-    height: 860,
-    minWidth: 1020,
-    minHeight: 660,
+    width: Math.min(1320, area.width),
+    height: Math.min(860, area.height),
+    minWidth: Math.min(680, area.width),
+    minHeight: Math.min(420, area.height),
     show: false,
     title: 'JarGlass',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
-    backgroundColor: isWin11 ? '#00000000' : '#1b1c1f',
-    backgroundMaterial: isWin11 ? 'acrylic' : undefined,
+    backgroundColor: c.bg,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: '#d9dade', height: 46 },
+    titleBarOverlay: { color: '#00000000', symbolColor: c.symbol, height: 44 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -205,7 +233,7 @@ function createWindow() {
     },
   });
   win.setMenu(null);
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { win11: isWin11 ? '1' : '0' } });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
@@ -245,8 +273,13 @@ app.on('window-all-closed', () => {
 
 // ---------------------------------------------------------------- ipc
 
-ipcMain.handle('settings:get', () => ({ ...defaultSettings, ...readJson(settingsFile, {}) }));
-ipcMain.handle('settings:set', (_e, s) => { writeJson(settingsFile, { ...defaultSettings, ...s }); return true; });
+ipcMain.handle('settings:get', () => loadSettings());
+ipcMain.handle('settings:set', (_e, s) => {
+  const next = cleanSettings(s);
+  writeJson(settingsFile, next);
+  if (nativeTheme.themeSource !== next.theme) applyTheme(next.theme);
+  return true;
+});
 
 ipcMain.handle('history:get', () => {
   const h = readJson(historyFile, []);
@@ -412,7 +445,7 @@ ipcMain.handle('engine:info', async () => {
         engine: enginePaths.jar,
         engineExists: fs.existsSync(enginePaths.jar),
         cacheDir,
-        heap: heapArg().slice(5).replace(/g$/, ' GB'),
+        heap: heapArg().slice(4).replace(/g$/, ' GB'),
         appVersion: app.getVersion(),
       });
     });
@@ -480,6 +513,59 @@ ipcMain.handle('fs:walk', async (_e, dir) => {
   };
   await walk(dir);
   return out;
+});
+
+// Kaynakların içinde metin arama. Yeni bir arama öncekini durdurur; pencereyi bloklamaz.
+const SEARCH_EXT = new Set(['.java', '.kt', '.json', '.toml', '.md', '.txt', '.properties', '.cfg', '.mf', '.xml', '.yml', '.yaml', '.gradle', '.accesswidener', '.fsh', '.vsh', '.glsl', '.lang', '.mcmeta']);
+const SEARCH_LIMIT = 500;
+let searchSeq = 0;
+ipcMain.handle('fs:search', async (_e, dir, query) => {
+  const none = { results: [], truncated: false, files: 0 };
+  if (typeof dir !== 'string' || typeof query !== 'string' || !insideAllowed(dir)) return none;
+  const q = query.trim().toLowerCase();
+  if (q.length < 2 || q.length > 200) return none;
+  const seq = ++searchSeq;
+  const files = [];
+  const walk = async (d) => {
+    let entries;
+    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
+    for (const f of entries) {
+      if (seq !== searchSeq) return;
+      const p = path.join(d, f.name);
+      if (f.isDirectory()) await walk(p);
+      else if (SEARCH_EXT.has(path.extname(f.name).toLowerCase())) files.push(p);
+    }
+  };
+  await walk(dir);
+  files.sort();
+  const hits = new Map(); // dosya sırası -> eşleşmeler; paralel okumada sıra korunur
+  let next = 0, total = 0, scanned = 0;
+  const worker = async () => {
+    while (next < files.length && total < SEARCH_LIMIT && seq === searchSeq) {
+      const i = next++;
+      let text;
+      try {
+        if ((await fs.promises.stat(files[i])).size > 6 * 1024 * 1024) continue;
+        text = await fs.promises.readFile(files[i], 'utf8');
+      } catch { continue; }
+      scanned++;
+      if (!text.toLowerCase().includes(q)) continue;
+      const found = [];
+      const lines = text.split(/\r\n?|\n/);
+      for (let n = 0; n < lines.length && total < SEARCH_LIMIT; n++) {
+        const at = lines[n].toLowerCase().indexOf(q);
+        if (at < 0) continue;
+        const from = Math.max(0, at - 40);
+        found.push({ file: path.relative(dir, files[i]).split(path.sep).join('/'), line: n + 1, text: lines[n].slice(from, from + 200).trim() });
+        total++;
+      }
+      hits.set(i, found);
+    }
+  };
+  await Promise.all(Array.from({ length: 12 }, worker));
+  if (seq !== searchSeq) return { ...none, stale: true };
+  const results = [...hits.keys()].sort((a, b) => a - b).flatMap((k) => hits.get(k));
+  return { results, truncated: total >= SEARCH_LIMIT, files: scanned };
 });
 
 ipcMain.handle('fs:read', (_e, file) => {

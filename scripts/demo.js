@@ -49,53 +49,6 @@ module.exports = function demo(win, app) {
     });
     return;
   }
-  if (process.env.JARGLASS_DEMO_POWERUP) {
-    // Dev-only: capture the 10-bolt power-up transition (charge → white flash → reveal) that
-    // plays when a decompile/protect job finishes. JARGLASS_DEMO_POWERUP=1 JARGLASS_DEMO=<jar> JARGLASS_DEMO_OUT=<dir>
-    wc.once('did-finish-load', async () => {
-      try {
-        await sleep(800);
-        await js(`addPaths(${JSON.stringify([jar])})`);
-        for (let i = 0; i < 240; i++) { if (await js(`state.queue.every(q => q.status !== 'analyzing')`)) break; await sleep(250); }
-        await sleep(300);
-        await js('startRun(); 0');
-        let fired = false;
-        for (let i = 0; i < 1200 && !fired; i++) {
-          if (await js(`!!document.getElementById('powerupOverlay')?.classList.contains('show')`)) fired = true;
-          else await sleep(40);
-        }
-        console.log('[demo] overlay fired:', fired);
-        if (process.env.JARGLASS_DEMO_SPARKPROBE) {
-          await sleep(12400);
-          const probe = await js(`(() => {
-            const c = document.querySelector('.pu-canvas');
-            if (!c) return 'no canvas';
-            const ctx = c.getContext('2d');
-            const d = ctx.getImageData(0, 0, c.width, c.height).data;
-            let nonzero = 0, maxA = 0;
-            for (let i = 3; i < d.length; i += 4) { if (d[i] > 0) nonzero++; if (d[i] > maxA) maxA = d[i]; }
-            return JSON.stringify({ w: c.width, h: c.height, nonzeroAlphaPixels: nonzero, maxAlpha: maxA });
-          })()`);
-          console.log('[demo] spark canvas probe:', probe);
-          await shot('spark-t12800');
-          await sleep(150);
-          await shot('spark-t12950');
-          await sleep(200);
-          await shot('spark-t13150');
-          await sleep(300);
-          await shot('spark-t13450');
-          await sleep(500);
-          await shot('spark-t13950');
-        }
-        for (let i = 0; i < 120; i++) { await shot("powerup-" + String(i).padStart(3, "0")); await sleep(150); }
-        console.log('[demo] console errors:', JSON.stringify(errors));
-      } catch (e) {
-        console.log('[demo] failed', e);
-      }
-      app.quit();
-    });
-    return;
-  }
   wc.once('did-finish-load', async () => {
     try {
       await sleep(800);

@@ -13,289 +13,53 @@ const fmtNum = (n) => (n == null ? '—' : Number(n).toLocaleString('tr-TR'));
 const fmtSize = (b) => (b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b > 1024 ? Math.round(b / 1024) + ' KB' : b + ' B');
 const fmtDur = (ms) => { const s = ms / 1000; return s < 60 ? s.toFixed(1) + ' sn' : Math.floor(s / 60) + ' dk ' + Math.round(s % 60) + ' sn'; };
 
-// ======================================================================== power-up transition
-// Real jagged electric-blue lightning bolts (midpoint-displaced zigzag SVG paths — not an icon,
-// re-jagged every ~100ms while active so they visibly crackle/writhe) strike in from every edge of
-// the screen ONE AT A TIME and STAY there; a bright pulse then visibly travels along each bolt into
-// a glowing core in the center — a literal "power transfer" — ratcheting the core's charge up a
-// notch per landing. Once every bolt has struck and transferred its power, the core detonates — a
-// white blast, then a whole mass of ember-red sparks pop outward at once (no halo rings) — and
-// `onPeak` fires right at the blast's whitest instant, so the finished content swaps in invisibly
-// behind it. Paced to run at least ~15s at normal speed. Used when a decompile or protect job
-// finishes.
-
-// Jagged random-walk zigzag from (x1,y1) to (x2,y2): sharp, chaotic angular segments along the
-// whole length (only tapering right at the two tips) — a real lightning bolt's shape, not a smooth
-// wave. Re-calling this for the same endpoints yields a different crackle each time (used to make
-// a struck bolt visibly writhe/re-strike instead of sitting as one static frozen shape).
-function lightningPoints(x1, y1, x2, y2, segments, jag) {
-  const dx = x2 - x1, dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const nx = -dy / len, ny = dx / len;
-  const pts = [[x1, y1]];
-  let drift = 0; // small persistent sideways bias so segments don't just cancel out into a straight average
-  for (let i = 1; i < segments; i++) {
-    const t = i / segments;
-    const bx = x1 + dx * t, by = y1 + dy * t;
-    const taper = Math.min(1, Math.min(t, 1 - t) * 4); // only tapers in the first/last ~25%
-    drift += (Math.random() * 2 - 1) * jag * .5;
-    drift = Math.max(-jag * 1.4, Math.min(jag * 1.4, drift));
-    const off = (drift + (Math.random() * 2 - 1) * jag * .7) * Math.max(.1, taper);
-    pts.push([bx + nx * off, by + ny * off]);
-  }
-  pts.push([x2, y2]);
-  return pts;
-}
-const puPolyLen = (pts) => pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
-const puPolyStr = (pts) => pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
-const puPathD = (pts) => 'M' + pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L');
-// electric blue, with a little per-bolt variety so it still reads as crackling electricity
-const puBlueHue = () => Math.round(198 + Math.random() * 30);
-
-function buildPowerUpOverlay() {
-  const ov = document.createElement('div');
-  ov.id = 'powerupOverlay';
-  ov.className = 'powerup-overlay';
-  const W = window.innerWidth, H = window.innerHeight;
-  const cx = W / 2, cy = H / 2;
-
-  // Strike points spread across all four edges, then shuffled so arrivals mix edges rather than
-  // marching around the screen one side at a time.
-  const edgeN = 3;
-  const strikes = [];
-  for (let i = 0; i < edgeN; i++) strikes.push([W * (i + 1) / (edgeN + 1), -20]);
-  for (let i = 0; i < edgeN; i++) strikes.push([W * (i + 1) / (edgeN + 1), H + 20]);
-  for (let i = 0; i < edgeN - 1; i++) strikes.push([-20, H * (i + 1) / edgeN]);
-  for (let i = 0; i < edgeN - 1; i++) strikes.push([W + 20, H * (i + 1) / edgeN]);
-  for (let i = strikes.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [strikes[i], strikes[j]] = [strikes[j], strikes[i]];
-  }
-
-  // Each strike's endpoints are kept so the bolt can be regenerated (re-jagged) in place every
-  // ~100ms while it's active — a real bolt crackles/writhes, it doesn't sit frozen. Target points
-  // are tightly clustered (±8px) so every bolt visibly lands on the exact same spot as the core.
-  const endpoints = strikes.map((s) => {
-    const tx = cx + (Math.random() * 16 - 8), ty = cy + (Math.random() * 16 - 8);
-    return { x1: s[0], y1: s[1], x2: tx, y2: ty, hue: puBlueHue() };
-  });
-
-  let svg = '';
-  endpoints.forEach((e, i) => { svg += puBoltSvg(e, i); });
-
-  ov.innerHTML = `<svg class="pu-svg">${svg}</svg><div class="pu-core"></div>`
-    + `<canvas class="pu-canvas"></canvas><div class="powerup-flash"></div>`;
-  ov.dataset.strikeCount = strikes.length;
-  ov._puEndpoints = endpoints;
-  ov._puCenter = { cx, cy, W, H };
-  document.body.appendChild(ov);
-
-  const canvas = $('.pu-canvas', ov);
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.round(W * dpr);
-  canvas.height = Math.round(H * dpr);
-  canvas.style.width = W + 'px';
-  canvas.style.height = H + 'px';
-
-  return ov;
+// ======================================================================== arka plan sahnesi köprüsü
+// scene.js (ES modülü) bu durumu okur; sahne kapalıyken ya da yüklenemezken çağrılar etkisizdir.
+const sceneState = window.jgScene = { quality: 'high', view: 'home', home: 'homeEmpty', mode: 'idle', progress: 0, coding: false };
+let sceneModeTimer = 0;
+function setScene(patch, backToIdleMs = 0) {
+  Object.assign(sceneState, patch);
+  if (patch.mode) clearTimeout(sceneModeTimer);
+  if (backToIdleMs) sceneModeTimer = setTimeout(() => setScene({ mode: 'idle' }), backToIdleMs);
+  window.dispatchEvent(new Event('jg:scene'));
 }
 
-// A dense, screen-filling burst of plain round spark dots rendered on <canvas> — true DOM particles
-// can't scale to the "hundreds of thousands" this is asked to hit, a canvas with typed-array
-// particle state and batched (hue × alpha bucket) fill() calls can. Each dot flies outward from the
-// core with its own random angle/speed/size/lifetime, drifts with a little gravity, and fades out
-// slowly and independently, scattering across the *entire* screen rather than staying near center.
-function spawnSparkCanvasBurst(canvas, cx, cy, diag, mult) {
-  const ctx = canvas.getContext('2d');
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const n = 100000;
-  const x = new Float32Array(n), y = new Float32Array(n);
-  const vx = new Float32Array(n), vy = new Float32Array(n);
-  const size = new Float32Array(n), hue = new Uint8Array(n), dur = new Float32Array(n), life = new Float32Array(n);
-  const hold = new Float32Array(n); // ms — each spark sits still in a dense bright cluster before launching
-  for (let i = 0; i < n; i++) {
-    const ang = Math.random() * Math.PI * 2;
-    // biased toward slower speeds (sqrt of a random) so most sparks stay in a dense cloud near the
-    // core, while a long tail still reaches every corner of the screen
-    const speed = (0.03 + Math.sqrt(Math.random()) * 0.8) * diag;
-    x[i] = cx; y[i] = cy;
-    vx[i] = Math.cos(ang) * speed;
-    vy[i] = Math.sin(ang) * speed;
-    size[i] = (4 + Math.random() * 6) * dpr;
-    hue[i] = Math.floor(Math.random() * 30); // red → orange
-    dur[i] = (1100 + Math.random() * 1400) * mult; // ms — independent, staggered fade-outs
-    hold[i] = Math.random() * 160 * mult;
-  }
-  const gravity = diag * 0.22; // px/s^2
-  const HB = 10, AB = 6;
-  const buckets = Array.from({ length: HB * AB }, () => []);
-  let last = null, elapsed = 0;
+// ======================================================================== durum kartları ve hata açıklamaları
 
-  function frame(t) {
-    if (last == null) last = t;
-    const dt = Math.min(.04, (t - last) / 1000);
-    last = t;
-    elapsed += dt * 1000;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.globalCompositeOperation = 'lighter'; // additive — overlapping sparks glow brighter instead of flattening
-    for (const b of buckets) b.length = 0;
-    let alive = false;
-    for (let i = 0; i < n; i++) {
-      if (life[i] >= 1) continue;
-      life[i] += (dt * 1000) / dur[i];
-      if (life[i] >= 1) continue;
-      alive = true;
-      if (elapsed >= hold[i]) {
-        vx[i] *= (1 - .6 * dt);
-        vy[i] *= (1 - .6 * dt);
-        vy[i] += gravity * dt;
-        x[i] += vx[i] * dt;
-        y[i] += vy[i] * dt;
-      }
-      const a = life[i] < .5 ? 1 : 1 - (life[i] - .5) / .5;
-      const ab = Math.min(AB - 1, Math.max(0, Math.round(a * (AB - 1))));
-      const hb = Math.floor(hue[i] / (30 / HB));
-      buckets[hb * AB + ab].push(i);
-    }
-    for (let hb = 0; hb < HB; hb++) {
-      for (let ab = 0; ab < AB; ab++) {
-        const list = buckets[hb * AB + ab];
-        if (!list.length) continue;
-        ctx.fillStyle = `hsla(${Math.round(hb * (30 / HB) + 4)}, 95%, 58%, ${(ab / (AB - 1)).toFixed(2)})`;
-        ctx.beginPath();
-        for (const i of list) {
-          // a brief brighter/bigger "pop" in the first instant, so the burst reads immediately
-          const popScale = life[i] < .12 ? 1 + (1 - life[i] / .12) * 1.6 : 1;
-          const s = size[i] * popScale;
-          ctx.rect(x[i] * dpr - (s - size[i]) / 2, y[i] * dpr - (s - size[i]) / 2, s, s);
-        }
-        ctx.fill();
-      }
-    }
-    if (alive) requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
+/** Boş / yükleniyor / hata ekranlarının ortak gövdesi. actions: [{id, label, icon, primary}] */
+function stateHtml({ kind = '', ic = 'info', title, text = '', fix = '', actions = [] }) {
+  return `${kind === 'loading' ? '<div class="spinner"></div>' : icon(kind === 'error' ? 'alert' : ic)}<h2>${esc(title)}</h2>
+    ${text ? `<p>${esc(text)}</p>` : ''}${fix ? `<p class="fix">${esc(fix)}</p>` : ''}
+    ${actions.length ? `<div class="btn-row">${actions.map((a) => `<button class="btn ${a.primary ? 'primary' : ''}" id="${a.id}">${a.icon ? icon(a.icon) : ''}${esc(a.label)}</button>`).join('')}</div>` : ''}`;
+}
+const stateCard = (o, cls = '') => `<div class="state glass ${o.kind || ''} ${cls}">${stateHtml(o)}</div>`;
+
+/** Motor hatasını "ne oldu / ne yapmalı" ikilisine çevirir. Tanınmayan hata olduğu gibi gösterilir. */
+const ERROR_HELP = [
+  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Diğer programları kapatıp yeniden dene ya da "İç içe JAR\'lar" seçeneğini kapat.'],
+  [/geçerli bir jar|zip yapısı okunamadı|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
+  [/dosya bulunamadı|nosuchfile/i, 'Dosya artık yerinde değil', 'Taşınmış ya da silinmiş olabilir. Dosyayı yeniden seç.'],
+  [/java bulunamadı|java başlatılamadı|java 17\+/i, 'Java çalıştırılamadı', 'JarGlass\'ı yeniden kur ya da Java 17 veya üstünü yükle.'],
+  [/access is denied|accessdenied|erişim engellendi|eperm|eacces/i, 'Klasöre yazma izni yok', 'Seçeneklerden başka bir çıktı klasörü seç.'],
+  [/no space left|yeterli alan yok|enospc/i, 'Diskte yer kalmadı', 'Yer aç ya da çıktı için başka bir disk seç.'],
+  [/eşleme|unknownhost|connect|timed out|internet/i, 'Eşleme alınamadı', 'İnternet bağlantını ve yazdığın Minecraft sürümünü kontrol edip yeniden dene.'],
+  [/beklenmedik şekilde kapandı/i, 'Motor beklenmedik şekilde kapandı', 'Yeniden dene. Tekrarlarsa günlükteki son satırlar sebebi gösterir.'],
+];
+function explainError(msg) {
+  const raw = String(msg || 'Bilinmeyen hata');
+  const hit = ERROR_HELP.find(([re]) => re.test(raw));
+  return hit ? { title: hit[1], fix: hit[2], detail: raw } : { title: 'İşlem tamamlanamadı', fix: 'Yeniden dene. Sürerse aşağıdaki ayrıntıyı not al.', detail: raw };
+}
+const errorState = (msg, actions = []) => { const e = explainError(msg); return { kind: 'error', title: e.title, text: e.fix, fix: 'Ayrıntı: ' + e.detail, actions }; };
+function toastError(msg, ms = 8000) {
+  const e = explainError(msg);
+  toast(e.title, 'err', ms, e.fix);
 }
 
-// Builds (or rebuilds, in place) one bolt's markup: a main jagged path (glow + bright core strokes),
-// two independent short forks branching off it, and — only on first build — the traveling "power
-// transfer" pulse that rides the main path into the core.
-function puBoltSvg(e, i, withPulse = true) {
-  const pts = lightningPoints(e.x1, e.y1, e.x2, e.y2, 11, 30);
-  const len = Math.ceil(puPolyLen(pts));
-  const str = puPolyStr(pts);
-  let svg = `<polyline class="pu-lbolt glow" data-i="${i}" points="${str}" style="--len:${len};--lit-h:${e.hue};stroke-width:6;stroke-dasharray:${len};stroke-dashoffset:${len}"></polyline>`
-    + `<polyline class="pu-lbolt core" data-i="${i}" points="${str}" style="--len:${len};stroke-width:1.8;stroke-dasharray:${len};stroke-dashoffset:${len}"></polyline>`;
-  for (let f = 0; f < 2; f++) {
-    const forkFrom = pts[Math.floor(pts.length * (.3 + f * .3 + Math.random() * .15))];
-    const forkPts = lightningPoints(forkFrom[0], forkFrom[1], forkFrom[0] + (Math.random() * 140 - 70), forkFrom[1] + (Math.random() * 140 - 70), 5, 20);
-    const forkLen = Math.ceil(puPolyLen(forkPts));
-    svg += `<polyline class="pu-lbolt glow fork" data-i="${i}" points="${puPolyStr(forkPts)}" style="--len:${forkLen};--lit-h:${e.hue};stroke-width:3;stroke-dasharray:${forkLen};stroke-dashoffset:${forkLen};opacity:0"></polyline>`;
-  }
-  if (withPulse) {
-    // the traveling "power transfer" pulse that rides the main bolt from its edge into the core
-    svg += `<circle class="pu-pulse" data-i="${i}" r="0" style="--lit-h:${e.hue};offset-path:path('${puPathD(pts)}')"></circle>`;
-  }
-  return svg;
-}
-
-// Re-jaggeds a struck bolt's main path + forks in place (same endpoints, new random shape) for the
-// crackling/writhing look of a real, still-active bolt.
-function puRestrikeBolt(ov, i) {
-  const e = ov._puEndpoints[i];
-  const temp = document.createElement('div');
-  temp.innerHTML = `<svg>${puBoltSvg(e, i, false)}</svg>`;
-  const fresh = [...temp.querySelectorAll('polyline')];
-  const live = $$(`.pu-lbolt[data-i="${i}"]`, ov);
-  live.forEach((el, k) => {
-    const f = fresh[k];
-    if (!f) return;
-    el.setAttribute('points', f.getAttribute('points'));
-    const len = f.style.getPropertyValue('--len');
-    el.style.setProperty('--len', len);
-    el.style.strokeDasharray = len;
-    // keep whatever dashoffset state the element is currently animating/holding at (0 once drawn,
-    // or mid-draw-in) — only the shape (points/len) crackles, not the reveal progress.
-  });
-}
-
-function playPowerUp(onPeak) {
-  return new Promise((resolve) => {
-    const root = document.documentElement;
-    if (root.dataset.anim === 'off') { onPeak && onPeak(); resolve(); return; }
-    const mult = Math.max(.15, Number(getComputedStyle(root).getPropertyValue('--anim')) || 1);
-
-    const old = document.getElementById('powerupOverlay');
-    if (old) old.remove();
-    const ov = buildPowerUpOverlay();
-    const strikeCount = Number(ov.dataset.strikeCount);
-    const core = $('.pu-core', ov);
-    const canvas = $('.pu-canvas', ov);
-    const flash = $('.powerup-flash', ov);
-    core.style.setProperty('--charge', '0');
-    core.style.setProperty('--core-h', '210');
-
-    // Paced so the full sequence runs at least ~15s at normal (--anim: 1) speed: one bolt strikes
-    // every ~1.15s, its pulse reaches the core ~0.9s later, then a 1s hold before the ~3s detonation.
-    const step = 1150 * mult;
-    const strikeToPulseDelay = 280 * mult; // matches puBoltDraw's duration, so the pulse leaves right as the bolt finishes drawing in
-    const pulseTravel = 650 * mult;        // matches puPulseGo's duration
-
-    const struck = new Set();
-    const crackleEvery = 100 * mult;
-    const crackleTimer = setInterval(() => {
-      struck.forEach((i) => puRestrikeBolt(ov, i));
-    }, crackleEvery);
-
-    requestAnimationFrame(() => {
-      ov.classList.add('show');
-      for (let i = 0; i < strikeCount; i++) {
-        setTimeout(() => {
-          $$(`.pu-lbolt[data-i="${i}"]`, ov).forEach((b) => { b.style.opacity = ''; b.classList.add('strike'); });
-          struck.add(i);
-          setTimeout(() => {
-            const pulse = $(`.pu-pulse[data-i="${i}"]`, ov);
-            if (pulse) pulse.classList.add('go');
-            setTimeout(() => {
-              core.style.setProperty('--charge', String((i + 1) / strikeCount));
-              core.style.setProperty('--core-h', String(puBlueHue()));
-              core.classList.remove('tick'); void core.offsetWidth; core.classList.add('tick');
-            }, pulseTravel);
-          }, strikeToPulseDelay);
-        }, i * step);
-      }
-
-      const lastPulseLandsAt = (strikeCount - 1) * step + strikeToPulseDelay + pulseTravel;
-      const holdBeat = 1000 * mult;
-      const explodeAt = lastPulseLandsAt + holdBeat;
-
-      setTimeout(() => {
-        clearInterval(crackleTimer);
-        core.classList.add('burst');
-        flash.classList.add('fire');
-        $$('.pu-lbolt', ov).forEach((b) => {
-          b.classList.remove('strike');
-          b.style.transition = `opacity calc(300ms * var(--anim, 1)) ease`;
-          requestAnimationFrame(() => { b.style.opacity = '0'; });
-        });
-        setTimeout(() => onPeak && onPeak(), 160 * mult);
-
-        // A screen-filling burst of 100,000 individual spark dots, each on its own random
-        // angle/speed/lifetime, scattering outward and fading out slowly and independently.
-        // Delayed slightly so it lands just after the white flash fades, instead of being washed
-        // out by/blended into the flash itself.
-        const { cx, cy, W, H } = ov._puCenter;
-        const sparkStartDelay = 220 * mult;
-        setTimeout(() => spawnSparkCanvasBurst(canvas, cx, cy, Math.hypot(W, H), mult), sparkStartDelay);
-        const sparksDoneAt = sparkStartDelay + 2300 * mult;
-
-        setTimeout(() => {
-          ov.classList.remove('show');
-          setTimeout(resolve, 300 * mult);
-        }, sparksDoneAt + 300 * mult);
-      }, explodeAt);
-    });
-  });
+function setBusy(btn, on) {
+  btn.disabled = on;
+  btn.classList.toggle('loading', on);
+  btn.setAttribute('aria-busy', String(on));
 }
 
 const state = {
@@ -318,14 +82,13 @@ const LOADERS = {
 // ======================================================================== boot
 
 (async function boot() {
-  if (new URLSearchParams(location.search).get('win11') === '1') document.body.classList.add('acrylic');
   state.settings = await jg.getSettings();
   applyMotion(state.settings);
-  applyCompactNav(state.settings);
   bindNav();
   bindDrop();
   bindHome();
   bindBrowser();
+  bindSearch();
   bindInventory();
   bindBenchmark();
   bindMapping();
@@ -339,35 +102,69 @@ const LOADERS = {
   else if (!info.javaVersion) toast('Java bulunamadı — Java 17+ kurulu olmalı', 'err');
 })();
 
+const SHORTCUTS = [
+  ['Ctrl+O', 'JAR aç'], ['Ctrl+F', 'Açık ekranda ara'], ['Ctrl+Shift+F', 'Tüm kaynaklarda ara'],
+  ['Ctrl+P', 'Dosya adıyla bul'], ['Ctrl+W', 'Açık dosyayı kapat'], ['Esc', 'Kapat / iptal et'],
+];
+const currentView = () => $('.nav-btn.active').dataset.view;
+let escArmed = 0;
+
 function onKey(e) {
-  if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); pickJars(); }
-  if (e.ctrlKey && e.key.toLowerCase() === 'p') { e.preventDefault(); go('browser'); $('#treeSearch').focus(); $('#treeSearch').select(); }
-  if (e.key === 'Escape' && document.activeElement === $('#treeSearch')) { $('#treeSearch').value = ''; runSearch(); }
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey && !e.altKey) {
+    if (k === 'o') { e.preventDefault(); pickJars(); }
+    else if (k === 'p') { e.preventDefault(); focusFileSearch(false); }
+    else if (k === 'f' && e.shiftKey) { e.preventDefault(); focusFileSearch(true); }
+    else if (k === 'f') {
+      e.preventDefault();
+      if (currentView() === 'inventory' && state.inventory) { $('#invSearch').focus(); $('#invSearch').select(); }
+      else if (currentView() === 'browser') openFind();
+    } else if (k === 'w') { e.preventDefault(); if (currentView() === 'browser') closeFile(); }
+    return;
+  }
+  if (e.key !== 'Escape') return;
+  // en üstteki katmandan başlayarak yalnız birini kapat
+  if ($('#bcOverlay').classList.contains('show')) { closeBytecode(); return; }
+  if (!$('#themePop').hidden) { $('#themePop').hidden = true; $('#btnTheme').focus(); return; }
+  if (currentView() === 'browser' && !$('#findBar').hidden) { closeFind(); return; }
+  if (document.activeElement === $('#treeSearch') && $('#treeSearch').value) { $('#treeSearch').value = ''; runSearch(); return; }
+  if (document.activeElement === $('#invSearch') && $('#invSearch').value) { $('#invSearch').value = ''; renderInventoryTable(); return; }
+  if (state.running && !state.cancelRequested) {
+    // uzun bir iş tek tuşla kaybolmasın
+    if (Date.now() - escArmed < 2500) { escArmed = 0; cancelRun(); } else { escArmed = Date.now(); toast('İptal etmek için Esc\'e bir kez daha bas', 'info', 2400); }
+  }
 }
 
 // ======================================================================== nav
 
 function bindNav() {
   $$('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
+  $('#beHome').addEventListener('click', () => { go('home'); pickJars(); });
+  $('#beHistory').addEventListener('click', () => go('history'));
 }
 function go(view) {
-  $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  $$('.nav-btn').forEach((b) => {
+    const on = b.dataset.view === view;
+    b.classList.toggle('active', on);
+    if (on) { b.setAttribute('aria-current', 'page'); $('#titleView').textContent = $('span', b).textContent; } else b.removeAttribute('aria-current');
+  });
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + view));
   if (view === 'history') renderHistory();
-  if (view === 'settings') renderSettings(true);
+  if (view === 'settings') renderSettings();
   if (view === 'browser') $('#browserEmpty').classList.toggle('hidden', !!B.root), $('#browser').classList.toggle('hidden', !B.root);
   if (view === 'inventory') $('#invEmpty').classList.toggle('hidden', !!state.inventory), $('#invRoot').classList.toggle('hidden', !state.inventory);
   if (view === 'benchmark') $('#benchEmpty').classList.toggle('hidden', !!state.benchmark), $('#benchRoot').classList.toggle('hidden', !state.benchmark);
+  setScene({ view, coding: view === 'browser' && !!B.root });
 }
 
 // ======================================================================== toasts
 
-function toast(msg, kind = 'ok', ms = 4200) {
+function toast(msg, kind = 'ok', ms = 4200, detail = '') {
   const t = document.createElement('div');
   t.className = 'toast ' + kind;
-  t.innerHTML = icon(kind === 'err' ? 'alert' : 'check') + `<span>${esc(msg)}</span>`;
+  t.innerHTML = icon(kind === 'err' ? 'alert' : kind === 'info' ? 'info' : 'check') + `<div>${esc(msg)}${detail ? `<small>${esc(detail)}</small>` : ''}</div>`;
   $('#toasts').appendChild(t);
-  setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 320); }, ms);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 260); }, ms);
 }
 
 // ======================================================================== drag & drop
@@ -376,13 +173,14 @@ function bindDrop() {
   let depth = 0;
   const overlay = $('#dragOverlay');
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; if (!state.running) overlay.classList.add('show'); });
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; if (!state.running) { overlay.classList.add('show'); setScene({ mode: 'drag' }); } });
   window.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = state.running ? 'none' : 'copy'; } });
-  window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) overlay.classList.remove('show'); });
+  window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) { overlay.classList.remove('show'); if (sceneState.mode === 'drag') setScene({ mode: 'idle' }); } });
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     depth = 0;
     overlay.classList.remove('show');
+    if (sceneState.mode === 'drag') setScene({ mode: 'idle' });
     if (state.running) { toast('Önce mevcut işlem bitsin', 'err'); return; }
     const paths = [...e.dataTransfer.files].map((f) => { try { return jg.pathForFile(f); } catch { return null; } }).filter(Boolean);
     addPaths(paths);
@@ -397,7 +195,7 @@ async function pickJars() {
 
 async function addPaths(paths) {
   const files = await jg.expandPaths(paths);
-  if (!files.length) { toast('JAR dosyası bulunamadı', 'err'); return; }
+  if (!files.length) { toast('Burada JAR bulunamadı', 'err', 5000, 'Bir .jar, .zip ya da .litemod dosyası veya içinde bunlar olan bir klasör bırak.'); return; }
   go('home');
   // a finished batch is replaced by the new one
   if (state.queue.length && state.queue.every((q) => q.status === 'done' || q.status === 'error' || q.status === 'cancelled')) state.queue = [];
@@ -414,7 +212,7 @@ async function addPaths(paths) {
       const item = pending[idx++];
       const { result, error } = await jg.analyze(item.path);
       if (result) { item.analysis = result; item.status = 'ready'; }
-      else { item.status = 'error'; item.error = error; }
+      else { item.status = 'error'; item.error = error; setScene({ mode: 'error' }, 3500); }
       showHomeState();
     }
   };
@@ -439,6 +237,7 @@ function bindHome() {
 
 function setHome(which) {
   for (const id of ['homeEmpty', 'homeSingle', 'homeQueue', 'homeRun', 'homeDone', 'homeReport', 'homeProtect']) $('#' + id).classList.toggle('hidden', id !== which);
+  setScene({ home: which });
 }
 
 function showHomeState() {
@@ -483,7 +282,8 @@ function renderSingle(item) {
     return;
   }
   if (item.status === 'error') {
-    card.innerHTML = `<div class="mod-icon">${icon('alert')}</div><div class="mod-main"><div class="mod-title"><h2>${esc(item.name)}</h2><span class="badge err">Hata</span></div><div class="mod-desc">${esc(item.error || 'Bilinmeyen hata')}</div></div>`;
+    const ex = explainError(item.error);
+    card.innerHTML = `<div class="mod-icon">${icon('alert', 'c-err')}</div><div class="mod-main"><div class="mod-title"><h2>${esc(ex.title)}</h2><span class="badge err">Hata</span></div><div class="mod-desc">${esc(ex.fix)}</div><div class="mod-meta"><span>${icon('file')}${esc(item.name)}</span><span>${esc(ex.detail)}</span></div></div>`;
     $('#statsPanel').innerHTML = '';
     $('#optionsPanel').innerHTML = '';
     $('#btnStart').disabled = true;
@@ -503,7 +303,7 @@ function renderSingle(item) {
       <div class="mod-meta">
         <span>${icon('file')}${esc(item.name)} · ${fmtSize(a.size)}</span>
         ${a.mcVersionRaw || a.mcVersion ? `<span>${icon('cube')}Minecraft ${esc(a.mcVersionRaw || a.mcVersion)}</span>` : ''}
-        ${authors ? `<span>${icon('sparkle')}${esc(authors)}</span>` : ''}
+        ${authors ? `<span>${icon('user')}${esc(authors)}</span>` : ''}
       </div>
     </div>`;
 
@@ -525,7 +325,7 @@ function renderSingle(item) {
       ${a.topPackages && a.topPackages.length ? `<dt>Paketler</dt><dd>${esc(a.topPackages.join(', '))}</dd>` : ''}
       ${a.mixinConfigs && a.mixinConfigs.length ? `<dt>Mixin config</dt><dd>${esc(a.mixinConfigs.join(', '))}</dd>` : ''}
       ${a.multiRelease ? '<dt>Multi-release</dt><dd>Evet (sürüm sınıfları ayrıca çıkarılır)</dd>' : ''}
-      ${a.obfuscated ? '<dt>Karartma</dt><dd style="color:var(--warn)">Muhtemelen obfuscate edilmiş</dd>' : ''}
+      ${a.obfuscated ? '<dt>Karartma</dt><dd class="c-warn">Muhtemelen obfuscate edilmiş</dd>' : ''}
       ${a.libraryClasses ? `<dt>Gömülü kütüphane</dt><dd title="${esc((a.libraries || []).join(', '))}">${fmtNum(a.libraryClasses)} sınıf — ${esc((a.libraries || []).slice(0, 4).map((x) => x.replace(/ \(\d+\)$/, '')).join(', '))}${(a.libraries || []).length > 4 ? '…' : ''}</dd>` : ''}
     </dl>
     ${nested.length ? `<div class="nested-list">${nested.slice(0, 40).map((n) => `<div class="nested-item">${icon('layers')}<span class="n">${esc(n.modName && n.modName !== stripExt(n.name) ? n.modName + ' — ' : '')}${esc(n.name)}</span><span class="muted">${fmtNum(n.classes)} sınıf</span></div>`).join('')}${nested.length > 40 ? `<div class="muted small">… ${nested.length - 40} tane daha</div>` : ''}</div>` : ''}`;
@@ -610,8 +410,8 @@ function renderOptions(host, item) {
     ${a && a.libraryClasses || !a ? toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', a ? `${fmtNum(a.libraryClasses)} sınıf (ViaVersion, Sodium, Fabric API…) yazılmaz; sadece modun kendi kodu çıkar, çok daha hızlı` : 'ViaVersion, Sodium, Fabric API gibi açık kaynak kütüphaneleri yazma; sadece modun kendi kodu') : ''}
     <div class="opt col">
       <div class="opt-text"><b>Çıktı</b></div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <div class="field" style="flex:1;min-width:0">${icon('folder')}<span class="out-path" title="${esc(outputPreview(item))}">${esc(outputPreview(item))}</span></div>
+      <div class="row">
+        <div class="field">${icon('folder')}<span class="out-path" title="${esc(outputPreview(item))}">${esc(outputPreview(item))}</span></div>
         <button class="btn" id="btnOut">${s.outputMode === 'custom' ? 'Değiştir' : 'Klasör seç'}</button>
         ${s.outputMode === 'custom' ? `<button class="icon-btn" id="btnOutReset" title="JAR'ın yanına kaydet">${icon('x')}</button>` : ''}
       </div>
@@ -651,12 +451,7 @@ async function saveSettings(patch) {
   state.settings = { ...state.settings, ...patch };
   await jg.setSettings(state.settings);
   applyMotion(state.settings);
-  applyCompactNav(state.settings);
   renderSettings();
-}
-
-function applyCompactNav(s) {
-  document.body.classList.toggle('nav-compact', !!s.compactNav);
 }
 
 // ======================================================================== running
@@ -685,12 +480,10 @@ async function startRun() {
   $('#titleStatus').textContent = '';
   setNavDot(false);
   const hasDone = state.queue.some((q) => q.status === 'done');
-  if (hasDone && !state.cancelRequested) await playPowerUp(() => showHomeState());
-  else showHomeState();
+  const hasError = items.some((q) => q.status === 'error');
+  setScene({ mode: hasError ? 'error' : hasDone && !state.cancelRequested ? 'done' : 'idle' }, 3500);
+  showHomeState();
   const done = state.queue.filter((q) => q.status === 'done');
-  if (done.length === 1 && state.queue.length === 1 && state.settings.openBrowserOnDone && !state.cancelRequested) {
-    // stay on the result card; the browser is one click away
-  }
   if (document.hidden && done.length) new Notification('JarGlass', { body: `${done.length} JAR çıkarıldı` });
 }
 
@@ -724,6 +517,7 @@ function runItem(item, index, count) {
     renderStages();
     $('#log').innerHTML = '';
     $('#runCurrent').textContent = '';
+    setScene({ mode: 'run', progress: 0 });
     setRing(0, 'başlıyor');
     $('#runQueueInfo').textContent = count > 1 ? `${index + 1} / ${count} JAR` : '';
     setHome('homeRun');
@@ -734,7 +528,7 @@ function runItem(item, index, count) {
       if (item.status === 'running') {
         item.status = state.cancelRequested ? 'cancelled' : 'error';
         if (!item.error) item.error = state.cancelRequested ? 'İptal edildi' : 'Motor beklenmedik şekilde kapandı (kod ' + code + ')';
-        if (!state.cancelRequested) toast(item.error, 'err', 7000);
+        if (!state.cancelRequested) toastError(item.error);
       }
       resolve();
     });
@@ -744,8 +538,8 @@ function runItem(item, index, count) {
 function renderRunHeader() {
   const { item } = state.running;
   const a = item.analysis || {};
-  $('#runMod').innerHTML = `<div class="mod-icon" style="width:64px;height:64px">${modIcon(a)}</div>
-    <div style="min-width:0"><h2>${esc(a.modName || item.name)}</h2><div class="run-stage-label" id="runStageLabel">Başlıyor…</div></div>`;
+  $('#runMod').innerHTML = `<div class="mod-icon">${modIcon(a)}</div>
+    <div class="cell"><h2>${esc(a.modName || item.name)}</h2><div class="run-stage-label" id="runStageLabel">Başlıyor…</div></div>`;
 }
 
 function renderStages() {
@@ -760,13 +554,10 @@ function renderStages() {
 
 function setRing(pct, label) {
   const clamped = Math.min(100, Math.max(0, pct));
-  const fill = $('#boltFillRect');
-  if (fill) {
-    const h = (clamped / 100) * 120;
-    fill.setAttribute('y', String((120 - h).toFixed(1)));
-    fill.setAttribute('height', String(h.toFixed(1)));
-  }
-  $('#ringPct').textContent = Math.floor(clamped) + '%';
+  $('#ringFill').style.width = clamped.toFixed(1) + '%';
+  $('#runBar').setAttribute('aria-valuenow', String(Math.floor(clamped)));
+  $('#ringPct').textContent = '%' + Math.floor(clamped);
+  setScene({ progress: clamped / 100 });
   if (label != null) $('#ringEta').textContent = label;
   if (state.running) $('#titleStatus').textContent = `${state.running.item.analysis?.modName || state.running.item.name} — %${Math.floor(clamped)}`;
 }
@@ -831,11 +622,7 @@ function onEngineEvent(jobId, ev) {
       r.stageStarted = Date.now();
       r.frac = 0;
       r.sub = '';
-      const stLbl = $('#runStageLabel');
-      stLbl.textContent = ev.label;
-      stLbl.classList.remove('edit-pop');
-      void stLbl.offsetWidth;
-      stLbl.classList.add('edit-pop');
+      $('#runStageLabel').textContent = ev.label;
       renderStages();
       break;
     }
@@ -870,7 +657,7 @@ function onEngineEvent(jobId, ev) {
       r.item.status = 'error';
       r.item.error = ev.msg;
       addLog('err', 'HATA: ' + ev.msg);
-      toast(ev.msg, 'err', 8000);
+      toastError(ev.msg);
       break;
     case 'exit':
       if (ev.stderr && r.item.status === 'running' && !state.cancelRequested) addLog('err', ev.stderr.split('\n').slice(-6).join('\n'));
@@ -931,7 +718,7 @@ function renderDone() {
   host.innerHTML = `
     <div class="done-hero glass">
       <div class="done-check ${perfect ? '' : 'warn'}">${icon(perfect ? 'check' : 'alert')}</div>
-      <div style="min-width:0;flex:1">
+      <div class="cell">
         <h2>${perfect ? 'Kaynak kod hazır' : 'Kaynak kod hazır — birkaç metot kısmi'}</h2>
         <div class="done-path" title="${esc(ev.output)}">${esc(ev.output)}</div>
       </div>
@@ -954,26 +741,26 @@ function renderDone() {
           ${ev.embedded ? `<dt>Gömülü Minecraft</dt><dd>${esc(ev.embedded)}</dd>` : ''}
           ${ev.skippedLibraries ? `<dt>Atlanan kütüphane</dt><dd>${fmtNum(ev.skippedLibraries)} sınıf</dd>` : ''}
           ${ev.mcVersion ? `<dt>Minecraft</dt><dd>${esc(ev.mcVersion)}</dd>` : ''}
-          <dt>Çözülemeyen isim</dt><dd>${ev.unmapped ? `<span style="color:var(--warn)">${fmtNum(ev.unmapped)}</span>` : '0'}</dd>
-          <dt>Tam çözülemeyen sınıf</dt><dd>${ev.failed ? `<span style="color:var(--warn)">${fmtNum(ev.failed)} (bytecode yorumda)</span>` : '0'}</dd>
-          <dt>Eksik sınıf</dt><dd>${ev.missing ? `<span style="color:var(--err)">${fmtNum(ev.missing)}</span>` : '0'}</dd>
+          <dt>Çözülemeyen isim</dt><dd>${ev.unmapped ? `<span class="c-warn">${fmtNum(ev.unmapped)}</span>` : '0'}</dd>
+          <dt>Tam çözülemeyen sınıf</dt><dd>${ev.failed ? `<span class="c-warn">${fmtNum(ev.failed)} (bytecode yorumda)</span>` : '0'}</dd>
+          <dt>Eksik sınıf</dt><dd>${ev.missing ? `<span class="c-err">${fmtNum(ev.missing)}</span>` : '0'}</dd>
           ${ev.zip ? `<dt>ZIP</dt><dd>${esc(basename(ev.zip))}</dd>` : ''}
         </dl>
         ${ev.deobfPipeline ? (() => {
           const dp = ev.deobfPipeline;
           const sec = ev.securityFindings || [];
           const highSec = sec.filter((x) => x.severity === 'high').length;
-          return `<div class="panel-title" style="margin-top:16px">${icon('sparkle')}Deobfuscation Motoru</div>
+          return `<div class="panel-title gap">${icon('wrench')}Deobfuscation motoru</div>
           <dl class="kv">
-            ${dp.zkmKeysTotal ? `<dt>ZKM Anahtarlar</dt><dd>${fmtNum(dp.zkmKeysSolved)} / ${fmtNum(dp.zkmKeysTotal)} (${dp.zkmKeysRemaining ? `<span style="color:var(--warn)">${dp.zkmKeysRemaining} kalan</span>` : '<span style="color:var(--ok)">%100</span>'})</dd>` : ''}
-            ${dp.indyResolved ? `<dt>invokedynamic</dt><dd>${fmtNum(dp.indyResolved)} çözüldü (${dp.indyRemaining ? `<span style="color:var(--warn)">${dp.indyRemaining} kalan</span>` : '<span style="color:var(--ok)">%100</span>'})</dd>` : ''}
+            ${dp.zkmKeysTotal ? `<dt>ZKM Anahtarlar</dt><dd>${fmtNum(dp.zkmKeysSolved)} / ${fmtNum(dp.zkmKeysTotal)} (${dp.zkmKeysRemaining ? `<span class="c-warn">${dp.zkmKeysRemaining} kalan</span>` : '<span class="c-ok">%100</span>'})</dd>` : ''}
+            ${dp.indyResolved ? `<dt>invokedynamic</dt><dd>${fmtNum(dp.indyResolved)} çözüldü (${dp.indyRemaining ? `<span class="c-warn">${dp.indyRemaining} kalan</span>` : '<span class="c-ok">%100</span>'})</dd>` : ''}
             ${dp.allatoriDecrypted ? `<dt>Allatori String</dt><dd>${fmtNum(dp.allatoriDecrypted)} / ${fmtNum(dp.allatoriDecrypted + dp.allatoriFailed)} (%${dp.allatoriSuccessRate})</dd>` : ''}
             ${dp.fakeTryCatchRemoved ? `<dt>CFG / Akış</dt><dd>${fmtNum(dp.fakeTryCatchRemoved)} sahte try/catch · ${fmtNum(dp.constantsFolded)} sabit katlandı</dd>` : ''}
             ${dp.unicodeClassesRenamed ? `<dt>Unicode İsimlendirme</dt><dd>${fmtNum(dp.unicodeClassesRenamed)} sınıf · ${fmtNum(dp.unicodeMethodsRenamed)} metot · ${fmtNum(dp.unicodeFieldsRenamed)} alan</dd>` : ''}
-            ${dp.securityFindingsCount ? `<dt>Güvenlik Taraması</dt><dd>${fmtNum(dp.securityFindingsCount)} bulgu${highSec ? ` (<span style="color:var(--warn)">${highSec} yüksek</span>)` : ''} — rapora bakın</dd>` : ''}
+            ${dp.securityFindingsCount ? `<dt>Güvenlik Taraması</dt><dd>${fmtNum(dp.securityFindingsCount)} bulgu${highSec ? ` (<span class="c-warn">${highSec} yüksek</span>)` : ''} — rapora bakın</dd>` : ''}
           </dl>`;
         })() : ''}
-        ${perfect ? '' : `<div class="note" style="margin-top:14px">${icon('alert')}<span>Bazı metotlar dört decompiler'ın hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar DECOMPILE_REPORT.md içinde.</span></div>`}
+        ${perfect ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar DECOMPILE_REPORT.md içinde.</span></div>`}
       </div>
       <div class="glass panel">
         <div class="panel-title">${icon('external')}Aç</div>
@@ -982,21 +769,22 @@ function renderDone() {
           ${ev.zip ? `<button class="btn" id="dZip">${icon('zip')}ZIP'i göster</button>` : ''}
           <button class="btn" id="dCode">${icon('external')}VS Code'da aç</button>
           <button class="btn" id="dReport">${icon('report')}Rapor</button>
-          <button class="btn" id="dQuality">${icon('bolt')}Kalite Raporu</button>
+          <button class="btn" id="dQuality">${icon('gauge')}Kalite raporu</button>
           ${!perfect || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
-            ? `<button class="btn" id="dAiHelp">${icon('sparkle')}AI Yardımı</button>` : ''}
-          ${ev.deobfPipeline || (ev.securityFindings && ev.securityFindings.length) ? `<button class="btn electric" id="dAudit">${icon('bolt')}Karşılaştırma & Güvenlik</button>` : ''}
+            ? `<button class="btn" id="dAiHelp">${icon('help')}AI yardımı</button>` : ''}
+          ${ev.deobfPipeline || (ev.securityFindings && ev.securityFindings.length) ? `<button class="btn accent" id="dAudit">${icon('shield')}Karşılaştırma ve güvenlik</button>` : ''}
         </div>
         <div class="done-actions" style="margin-top:16px">
           <button class="btn ghost" id="dNew">${icon('plus')}Yeni JAR</button>
         </div>
         ${items.length > 1
-          ? `<div class="panel-title" style="margin-top:18px">${icon('jar')}Çıkarılan JAR'lar</div><div class="nested-list">${items.map((x) => `<div class="nested-item unit-row" data-root="${esc(x.result.output)}" data-title="${esc(x.analysis?.modName || x.name)}">${icon('check')}<span class="n">${esc(x.analysis?.modName || x.name)}</span><span class="muted">${fmtNum(x.result.decompiled)} dosya</span></div>`).join('')}</div>`
+          ? `<div class="panel-title gap">${icon('jar')}Çıkarılan JAR'lar</div><div class="nested-list">${items.map((x) => `<div class="nested-item unit-row" data-root="${esc(x.result.output)}" data-title="${esc(x.analysis?.modName || x.name)}">${icon('check')}<span class="n">${esc(x.analysis?.modName || x.name)}</span><span class="muted">${fmtNum(x.result.decompiled)} dosya</span></div>`).join('')}</div>`
           : (ev.unitList || []).length
-            ? `<div class="panel-title" style="margin-top:18px">${icon('layers')}Arşivler</div><div class="nested-list">${ev.unitList.map((u) => `<div class="nested-item unit-row" data-src="${esc(u.src)}">${icon(u.label === 'Ana JAR' ? 'jar' : 'layers')}<span class="n">${esc(u.label)}</span>${u.repaired ? `<span class="badge soft">${fmtNum(u.repaired)} onarıldı</span>` : ''}${u.partial ? `<span class="badge warn">${fmtNum(u.partial)} kısmi</span>` : ''}<span class="muted">${fmtNum(u.files)} dosya</span></div>`).join('')}</div>`
+            ? `<div class="panel-title gap">${icon('layers')}Arşivler</div><div class="nested-list">${ev.unitList.map((u) => `<div class="nested-item unit-row" data-src="${esc(u.src)}">${icon(u.label === 'Ana JAR' ? 'jar' : 'layers')}<span class="n">${esc(u.label)}</span>${u.repaired ? `<span class="badge soft">${fmtNum(u.repaired)} onarıldı</span>` : ''}${u.partial ? `<span class="badge warn">${fmtNum(u.partial)} kısmi</span>` : ''}<span class="muted">${fmtNum(u.files)} dosya</span></div>`).join('')}</div>`
             : ''}
       </div>
-    </div>`;
+    </div>
+    <div class="done-stage" data-scene-anchor></div>`;
   const title = a.modName || item.name;
   $('#dOpenBrowser').addEventListener('click', () => openBrowser(ev.output, title));
   $('#dFolder').addEventListener('click', () => jg.open(ev.output));
@@ -1034,15 +822,16 @@ async function runQuickScan(item) {
   host.innerHTML = `
     <div class="rep-head glass">
       <div class="spinner"></div>
-      <div style="min-width:0;flex:1">
-        <h2 class="edit-pop">Deobfuscation + Güvenlik Taraması Çalışıyor…</h2>
+      <div class="cell">
+        <h2>Deobfuscation ve güvenlik taraması sürüyor…</h2>
         <div class="rep-sub">${esc(item.name)} — ZKM · Allatori · CFG · Unicode + URL / Webhook / ProcessBuilder / defineClass taranıyor</div>
       </div>
     </div>`;
   setHome('homeReport');
   const { result, error } = await jg.scan(item.path);
   if (error || !result) {
-    toast(error || 'Tarama tamamlanamadı', 'err', 6000);
+    toastError(error || 'Tarama tamamlanamadı');
+    setScene({ mode: 'error' }, 3500);
     setHome('homeSingle');
     return;
   }
@@ -1121,9 +910,9 @@ function renderScanReport(data, item, backView) {
   const host = $('#homeReport');
   host.innerHTML = `
     <div class="rep-head glass">
-      <div class="done-check">${icon('bolt')}</div>
-      <div style="min-width:0;flex:1">
-        <h2 class="edit-pop">${esc(data.modName || data.file || item?.name || 'JAR')} — Deobfuscation & Güvenlik Raporu</h2>
+      <div class="done-check">${icon('shield')}</div>
+      <div class="cell">
+        <h2>${esc(data.modName || data.file || item?.name || 'JAR')} — deobfuscation ve güvenlik raporu</h2>
         <div class="rep-sub">${esc(data.loader || 'Java')} · ${fmtDur(data.durationMs || 0)} · ${fmtNum(findings.length)} güvenlik bulgusu (${highC} yüksek, ${medC} orta, ${infoC} bilgi)</div>
       </div>
       <button class="btn ghost" id="repBack">← Geri</button>
@@ -1134,13 +923,13 @@ function renderScanReport(data, item, backView) {
         <div class="cmp-card glass">
           <div class="cmp-top"><span>${esc(c.title)}</span><span>%${c.bar}</span></div>
           <div class="cmp-nums"><span class="cmp-before">${esc(c.before)}</span><span class="cmp-arrow">→</span><span class="cmp-after">${esc(c.after)}</span></div>
-          <div class="cmp-bar"><i style="width:${c.bar}%"></i></div>
+          <div class="bar"><i style="width:${c.bar}%"></i></div>
           <div class="cmp-note">${esc(c.note)}</div>
         </div>`).join('')}
     </div>
     <div class="sec-panel glass">
       <div class="sec-bar">
-        <div class="panel-title" style="margin:0">${icon('shield')}Güvenlik & Davranış Taraması (${fmtNum(findings.length)})</div>
+        <div class="panel-title">${icon('shield')}Güvenlik ve davranış taraması (${fmtNum(findings.length)})</div>
         <div class="grow"></div>
         <button class="sec-filter on" data-sev="all">Tümü (${findings.length})</button>
         <button class="sec-filter" data-sev="high">Yüksek (${highC})</button>
@@ -1154,12 +943,12 @@ function renderScanReport(data, item, backView) {
     const list = sev === 'all' ? findings : findings.filter((f) => f.severity === sev);
     const el = $('#secList');
     if (!list.length) {
-      el.innerHTML = `<div class="muted" style="padding:18px;text-align:center">Bu kategoride şüpheli bulgu yok.</div>`;
+      el.innerHTML = '<div class="tree-msg">Bu kategoride şüpheli bulgu yok.</div>';
       return;
     }
     el.innerHTML = list.map((f) => `
       <div class="sec-row" title="Kopyalamak için tıkla" data-copy="${esc(f.location + ' — ' + f.detail)}">
-        <span class="sec-sev ${esc(f.severity)}">${esc(f.severity)}</span>
+        <span class="sec-sev ${esc(f.severity)}">${esc({ high: 'Yüksek', medium: 'Orta', info: 'Bilgi' }[f.severity] || f.severity)}</span>
         <span class="sec-cat">${esc(f.category)}</span>
         <span class="sec-loc" title="${esc(f.location)}">${esc(f.location)}</span>
         <span class="sec-det" title="${esc(f.detail)}">${esc(f.detail)}</span>
@@ -1189,8 +978,8 @@ function openProtectView(item) {
   host.innerHTML = `
     <div class="rep-head glass">
       <div class="done-check">${icon('shield')}</div>
-      <div style="min-width:0;flex:1">
-        <h2 class="edit-pop">JAR Koruma Zırhı — ${esc(a.modName || item.name)}</h2>
+      <div class="cell">
+        <h2>JAR Koruma Zırhı — ${esc(a.modName || item.name)}</h2>
         <div class="rep-sub">${esc(item.name)} · ${fmtNum(a.classes || 0)} sınıf · Çalışabilir (100% JVM uyumlu) çok katmanlı koruma</div>
       </div>
       <button class="btn ghost" id="protBack">← Geri (Aç / Koru)</button>
@@ -1200,7 +989,7 @@ function openProtectView(item) {
         <div class="panel-title">${icon('bolt')}Koruma Katmanları</div>
         <div class="opt">
           <div class="opt-text"><b>Koruma Katman Sayısı</b><span>Her katmanda farklı anahtar ve dönüşüm uygulanır (1–20)</span></div>
-          <div class="anim-range" style="margin:0;min-width:170px">
+          <div class="anim-range">
             <input type="range" id="protLayers" min="1" max="20" value="18">
             <output id="protLayersOut" style="min-width:68px">18 katman</output>
           </div>
@@ -1224,14 +1013,14 @@ function openProtectView(item) {
         <div class="opt"><div class="opt-text"><b>Uyarı Sınıfı ("Hayırdır aslanım...")</b><span>Recaf/decompiler ile açanların karşısına özel uyarı sınıfı çıkarır</span></div><label class="switch"><input type="checkbox" id="protWm" checked><i></i></label></div>
         <div style="margin-top:10px">
           <div class="muted small" style="margin-bottom:6px">Recaf / Decompiler'da görünecek mesaj</div>
-          <input class="prot-input" id="protWmText" value="Hayırdır aslanım bizi mi yicen?">
+          <input class="input wide" id="protWmText" value="Hayırdır aslanım bizi mi yicen?">
         </div>
       </div>
     </div>
-    <div class="action-bar" style="flex-wrap:wrap">
+    <div class="action-bar">
       <button class="btn ghost" id="protBack2">← Vazgeç</button>
       <div id="protStatus" class="grow" style="min-width:220px"></div>
-      <button class="btn shield big" id="protRun">${icon('bolt')}18 Katmanlı Korumayı Başlat</button>
+      <button class="btn primary big" id="protRun">${icon('bolt')}18 Katmanlı Korumayı Başlat</button>
     </div>`;
 
   const syncLayers = () => {
@@ -1254,9 +1043,7 @@ function openProtectView(item) {
           <div class="spinner" style="width:14px;height:14px;flex:none"></div>
           <span style="overflow:hidden;text-overflow:ellipsis">${esc(stageLabel)}${sub ? ' — ' + esc(sub) : ''}</span>
         </div>
-        <div style="height:5px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:5px">
-          <div style="height:100%;width:${Math.round(frac * 100)}%;background:var(--accent-strong);transition:width .25s"></div>
-        </div>`;
+        <div class="bar" style="margin-top:5px"><i style="width:${Math.round(frac * 100)}%"></i></div>`;
     };
     renderProgress();
     const offEvent = jg.onEvent((jid, ev) => {
@@ -1296,29 +1083,29 @@ function openProtectView(item) {
     btn.disabled = false;
     if (error || !result) {
       $('#protStatus').innerHTML = `<div style="display:flex;align-items:center;gap:8px;color:var(--err);font-size:12.5px">${icon('alert')}<span>${esc(error || 'Koruma başarısız')}</span></div>`;
-      toast(error || 'Koruma başarısız', 'err', 6000);
+      toastError(error || 'Koruma başarısız');
+      setScene({ mode: 'error' }, 3500);
       return;
     }
-    await playPowerUp(() => {
-      toast('JAR ' + result.layersApplied + ' katmanla korundu!', 'ok', 5000);
-      $('#protStatus').innerHTML = `
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <span style="font-size:12.5px;color:var(--text-2)">⚡ Tamamlandı (${fmtDur(result.durationMs)}) — ${fmtNum(result.classesProtected)} sınıf · ${result.layersApplied} katman · ${fmtNum(result.stringsEncrypted)} string · ${fmtNum(result.numbersObfuscated)} sayı</span>
-          <button class="btn ghost" id="protReveal" style="padding:4px 10px;font-size:12px">${icon('folder')}Klasörde Göster</button>
-        </div>`;
-      $('#protReveal').addEventListener('click', () => jg.show(result.output));
-    });
+    setScene({ mode: 'done' }, 3500);
+    toast('JAR ' + result.layersApplied + ' katmanla korundu!', 'ok', 5000);
+    $('#protStatus').innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span style="font-size:12.5px;color:var(--text-2)">Tamamlandı (${fmtDur(result.durationMs)}) — ${fmtNum(result.classesProtected)} sınıf · ${result.layersApplied} katman · ${fmtNum(result.stringsEncrypted)} string · ${fmtNum(result.numbersObfuscated)} sayı</span>
+        <button class="btn sm" id="protReveal">${icon('folder')}Klasörde Göster</button>
+      </div>`;
+    $('#protReveal').addEventListener('click', () => jg.show(result.output));
   });
   setHome('homeProtect');
 }
 
 // ======================================================================== browser
 
-const B = { root: null, title: '', files: null, sel: null, current: null, text: '' };
+const B = { root: null, title: '', files: null, current: null, text: '', view: null };
 
 function bindBrowser() {
   let t = 0;
-  $('#treeSearch').addEventListener('input', () => { clearTimeout(t); t = setTimeout(runSearch, 110); });
+  $('#treeSearch').addEventListener('input', () => { clearTimeout(t); t = setTimeout(runSearch, S.content ? 260 : 110); });
   $('#treeSearch').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { const first = $('#tree .res-item'); if (first) first.click(); }
   });
@@ -1336,14 +1123,11 @@ async function openBrowser(root, title) {
   B.root = root;
   B.title = title || basename(root);
   B.files = null;
-  B.current = null;
-  B.text = '';
+  setSearchMode(false);
+  closeFile();
   $('#treeTitle').textContent = B.title;
   $('#treeTitle').title = root;
   $('#treeSearch').value = '';
-  $('#crumbs').innerHTML = '<span class="muted">Bir dosya seç</span>';
-  $('#codeMeta').textContent = '';
-  $('#code').innerHTML = `<div class="code-placeholder">${icon('filecode')}<span>Soldan bir dosya seç</span></div>`;
   go('browser');
   const tree = $('#tree');
   tree.innerHTML = '';
@@ -1351,6 +1135,23 @@ async function openBrowser(root, title) {
   // expand src/main/java down to the first interesting package
   const javaNode = await expandPath(['src', 'main', 'java']);
   if (javaNode) javaNode.scrollIntoView({ block: 'nearest' });
+}
+
+function closeFile() {
+  B.current = null;
+  B.text = '';
+  B.view = null;
+  closeFind();
+  $$('#tree .node.sel').forEach((n) => n.classList.remove('sel'));
+  $('#crumbs').innerHTML = '<span class="muted">Bir dosya seç</span>';
+  $('#codeMeta').textContent = '';
+  $('#code').onscroll = null;
+  $('#code').innerHTML = `<div class="code-placeholder">${icon('filecode')}<span>Soldan bir dosya seç</span></div>`;
+  syncFileButtons();
+}
+function syncFileButtons() {
+  for (const id of ['btnFind', 'btnCopy']) $('#' + id).disabled = !B.text;
+  $('#btnCloseFile').disabled = !B.current;
 }
 
 async function listCompact(dir) {
@@ -1417,7 +1218,7 @@ async function renderDir(container, dir, depth, isRoot) {
     }
   }
   container.appendChild(frag);
-  if (isRoot && !entries.length) container.innerHTML = '<div class="muted" style="padding:12px">Klasör boş ya da erişilemiyor</div>';
+  if (isRoot && !entries.length) container.innerHTML = '<div class="tree-msg">Klasör boş ya da erişilemiyor</div>';
 }
 
 async function expandPath(segments) {
@@ -1448,6 +1249,7 @@ async function runSearch() {
   const q = $('#treeSearch').value.trim().toLowerCase();
   const tree = $('#tree');
   if (!B.root) return;
+  if (S.content && q) { await runContentSearch($('#treeSearch').value.trim()); return; }
   if (!q) { tree.innerHTML = ''; await renderDir(tree, B.root, 0, true); await expandPath(['src', 'main', 'java']); return; }
   if (!B.files) B.files = await jg.walk(B.root);
   const scored = [];
@@ -1465,15 +1267,16 @@ async function runSearch() {
   tree.innerHTML = scored.slice(0, 300).map(([, f]) => {
     const name = f.slice(f.lastIndexOf('/') + 1);
     return `<div class="res-item" data-f="${esc(f)}"><b>${hl(name)}</b><span>${esc(f)}</span></div>`;
-  }).join('') || '<div class="muted" style="padding:12px">Sonuç yok</div>';
+  }).join('') || '<div class="tree-msg">Sonuç yok</div>';
   $$('.res-item', tree).forEach((el) => el.addEventListener('click', () => openFile(B.root + sep(B.root) + el.dataset.f.split('/').join(sep(B.root)))));
 }
 
-async function openFile(file) {
+async function openFile(file, line = 0) {
   $$('#tree .node.sel').forEach((n) => n.classList.remove('sel'));
   const node = $$('#tree .node').find((n) => n.dataset.path === file);
   if (node) node.classList.add('sel');
   B.current = file;
+  B.view = null;
   const rel = file.startsWith(B.root) ? file.slice(B.root.length + 1) : basename(file);
   const parts = rel.split(/[\\/]/);
   // compact java packages in crumbs
@@ -1489,6 +1292,7 @@ async function openFile(file) {
   const res = await jg.read(file);
   if (B.current !== file) return;
   B.text = res.text || '';
+  syncFileButtons();
   if (res.image) {
     code.innerHTML = `<div class="img-view"><img src="${res.image}" alt=""></div>`;
     $('#codeMeta').textContent = fmtSize(res.size);
@@ -1500,11 +1304,13 @@ async function openFile(file) {
     return;
   }
   const big = res.text.length > 1_500_000;
-  const lines = big ? res.text.replace(/\r\n?/g, '\n').split('\n').map((l) => esc(l)) : Highlight.render(res.text, file);
+  const lines = big ? res.text.replace(/\r\n?/g, '\n').split('\n').map((l) => esc(l)) : Syntax.render(res.text, file);
   $('#codeMeta').textContent = `${fmtNum(lines.length)} satır · ${fmtSize(res.size)}${big ? ' · renklendirme kapalı' : ''}`;
   let maxLen = 0;
   for (const raw of res.text.split('\n')) if (raw.length > maxLen) maxLen = raw.length;
   renderCode(lines, Math.min(maxLen, 2000));
+  if (line) B.view.goTo(line);
+  if (!$('#findBar').hidden) runFind();
 }
 
 /* Only the visible lines are in the DOM, so files with 100k lines open instantly. */
@@ -1515,20 +1321,26 @@ function renderCode(lines, maxLen) {
   code.innerHTML = `<div class="vsizer" style="height:${lines.length * LINE_H + 40}px;width:calc(${maxLen}ch + ${gutter}ch + 90px)"><div class="vwin"></div></div>`;
   const win = $('.vwin', code);
   let last = -1;
+  let at = 0;
   const draw = () => {
     const first = Math.max(0, Math.floor(code.scrollTop / LINE_H) - 40);
     if (first === last && win.childElementCount) return;
     last = first;
     const end = Math.min(lines.length, first + Math.ceil(code.clientHeight / LINE_H) + 80);
     let html = '';
-    for (let j = first; j < end; j++) html += `<div class="l"><i style="width:${gutter}ch">${j + 1}</i><s>${lines[j] || ' '}</s></div>`;
+    for (let j = first; j < end; j++) html += `<div class="l${j + 1 === at ? ' at' : ''}"><i style="width:${gutter}ch">${j + 1}</i><s>${lines[j] || ' '}</s></div>`;
     win.style.transform = `translateY(${first * LINE_H + 10}px)`;
     win.innerHTML = html;
+    paintFind(win, first);
   };
   let raf = 0;
   code.onscroll = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); };
   code.scrollTop = 0;
   code.scrollLeft = 0;
+  B.view = {
+    redraw() { last = -1; draw(); },
+    goTo(n) { at = n; code.scrollTop = Math.max(0, (n - 1) * LINE_H - code.clientHeight / 3); this.redraw(); },
+  };
   draw();
 }
 
@@ -1538,14 +1350,15 @@ async function renderHistory() {
   const list = await jg.getHistory();
   const host = $('#history');
   if (!list.length) {
-    host.innerHTML = `<div class="empty-state">${icon('history')}<p>Henüz bir şey çıkarmadın.</p></div>`;
+    host.innerHTML = stateCard({ ic: 'history', title: 'Geçmiş boş', text: 'Çıkardığın projeler burada listelenir; tek tıkla yeniden açabilirsin.', actions: [{ id: 'histPick', label: 'JAR çıkar', icon: 'jar', primary: true }] });
+    $('#histPick').addEventListener('click', () => { go('home'); pickJars(); });
     return;
   }
   host.innerHTML = list.map((h, i) => `
     <div class="glass h-card" data-i="${i}">
       <div class="h-top">
         <div class="q-icon">${h.icon ? `<img src="${h.icon}" alt="">` : icon('cube')}</div>
-        <div style="min-width:0;flex:1"><div class="h-name">${esc(h.name)}</div>
+        <div class="cell"><div class="h-name">${esc(h.name)}</div>
         <div class="h-sub">${esc([h.loader, h.version ? 'v' + h.version : null, h.mcVersion ? 'MC ' + h.mcVersion : null].filter(Boolean).join(' · '))}</div></div>
       </div>
       <div class="h-stats">
@@ -1554,9 +1367,9 @@ async function renderHistory() {
         <span>${icon('clock')}${new Date(h.date).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}</span>
       </div>
       <div class="h-actions">
-        ${h.exists ? `<button class="btn" data-act="browse">${icon('code')}Gezgin</button><button class="btn ghost" data-act="folder">${icon('folder')}Klasör</button>` : '<span class="muted small" style="align-self:center">Klasör silinmiş</span>'}
+        ${h.exists ? `<button class="btn" data-act="browse">${icon('code')}Gezgin</button><button class="btn ghost" data-act="folder">${icon('folder')}Klasör</button>` : '<span class="muted small">Klasör silinmiş</span>'}
         <div class="grow"></div>
-        <button class="icon-btn" data-act="remove" title="Listeden kaldır">${icon('trash')}</button>
+        <button class="icon-btn" data-act="remove" title="Listeden kaldır" aria-label="Listeden kaldır">${icon('trash')}</button>
       </div>
     </div>`).join('');
   $$('.h-card', host).forEach((card) => {
@@ -1579,30 +1392,37 @@ function applyMotion(s) {
   const root = document.documentElement;
   root.style.setProperty('--anim', String(v));
   root.dataset.anim = v === 0 ? 'off' : 'on';
-  root.dataset.bgmotion = s.bgMotion === false ? 'off' : 'on';
-  if (s.animSpeed != null) root.dataset.animForced = '1';
+  setScene({ quality: s.scene3d });
 }
 
 function animLabel(v) {
   if (!v) return 'kapalı';
-  return `x${v.toFixed(1)} · geçiş ${Math.round(520 * v)} ms`;
+  return `x${v.toFixed(1)} · ${Math.round(200 * v)} ms`;
 }
 
 function renderMotionPanel(host) {
   const s = state.settings;
   const v = Number(s.animSpeed ?? 1);
   host.innerHTML = `
-    <div class="panel-title">${icon('sparkle')}Arayüz ve animasyon</div>
+    <div class="panel-title">${icon('palette')}Görünüm</div>
     <div class="opt col">
-      <div class="opt-text"><b>Animasyon süresi</b><span>Sayfa geçişleri, kartların sırayla gelişi, düğmeler ve bildirimler</span></div>
+      <div class="opt-text"><b>Tema</b><span>Sistem seçilirse Windows'un koyu/açık ayarını izler</span></div>
+      <div class="seg" id="segTheme">${[['dark', 'Koyu'], ['light', 'Açık'], ['system', 'Sistem']].map(([tv, l]) => `<button data-v="${tv}" class="${tv === s.theme ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
+    <div class="opt col">
+      <div class="opt-text"><b>3D arka plan</b><span id="sceneNote">${esc(sceneNote())}</span></div>
+      <div class="seg" id="segScene">${[['off', 'Kapalı'], ['low', 'Düşük'], ['high', 'Yüksek']].map(([tv, l]) => `<button data-v="${tv}" class="${tv === s.scene3d ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
+    <div class="opt col">
+      <div class="opt-text"><b>Animasyon süresi</b><span>Sayfa geçişleri, düğmeler ve bildirimler. Kapalı seçilirse 3D sahne de sabit durur.</span></div>
       <div class="seg" id="segAnim">${ANIM_PRESETS.map(([pv, l]) => `<button data-v="${pv}" class="${pv === v ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="anim-range">
         <input type="range" id="animRange" min="0" max="3" step="0.1" value="${v}" aria-label="Animasyon süresi çarpanı">
         <output id="animOut">${animLabel(v)}</output>
       </div>
-      <div class="anim-preview" id="animPreview">${[0, 1, 2, 3, 4, 5].map((i) => `<i style="--i:${i}"></i>`).join('')}<button class="btn ghost" id="animReplay" style="margin-left:auto">${icon('play')}Önizle</button></div>
-    </div>
-    ${toggleRow('bgMotion', 'Hareketli arka plan', 'Arkadaki renkli ışıklar yavaşça süzülür')}`;
+    </div>`;
+  $$('#segTheme button', host).forEach((b) => b.addEventListener('click', () => saveSettings({ theme: b.dataset.v })));
+  $$('#segScene button', host).forEach((b) => b.addEventListener('click', () => saveSettings({ scene3d: b.dataset.v })));
   const set = async (nv, save = true) => {
     nv = Math.round(nv * 10) / 10;
     state.settings.animSpeed = nv;
@@ -1612,20 +1432,21 @@ function renderMotionPanel(host) {
     $$('#segAnim button', host).forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === nv));
     if (save) await saveSettings({ animSpeed: nv });
   };
-  const replay = () => {
-    const p = $('#animPreview');
-    if (p) p.querySelectorAll('i').forEach((i) => { i.style.animation = 'none'; void i.offsetWidth; i.style.animation = ''; });
-  };
-  $$('#segAnim button', host).forEach((b) => b.addEventListener('click', () => { set(Number(b.dataset.v)); replay(); }));
+  $$('#segAnim button', host).forEach((b) => b.addEventListener('click', () => set(Number(b.dataset.v))));
   $('#animRange', host).addEventListener('input', (e) => set(Number(e.target.value), false));
-  $('#animRange', host).addEventListener('change', (e) => { set(Number(e.target.value)); replay(); });
-  $('#animReplay', host).addEventListener('click', replay);
+  $('#animRange', host).addEventListener('change', (e) => set(Number(e.target.value)));
 }
 
-async function renderSettings(animate = false) {
+function sceneNote() {
+  if (state.settings.scene3d === 'off') return 'Kapalı: sabit, sade bir arka plan gösterilir';
+  if (sceneState.failed) return 'Bu bilgisayarda WebGL kullanılamıyor, sabit arka plan gösteriliyor';
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return 'Windows\'ta animasyonlar kapalı olduğu için sahne hareketsiz';
+  return 'Ekran kartı zorlanırsa kalite kendiliğinden düşer';
+}
+
+async function renderSettings() {
   const s = state.settings;
   const host = $('#settings');
-  host.classList.toggle('still', !animate);
   host.innerHTML = `
     <div class="glass panel" id="setMotion"></div>
     <div class="glass panel" id="setDefaults"></div>
@@ -1636,24 +1457,27 @@ async function renderSettings(animate = false) {
           <button data-v="next" class="${s.outputMode !== 'custom' ? 'on' : ''}">JAR'ın yanına</button>
           <button data-v="custom" class="${s.outputMode === 'custom' ? 'on' : ''}">Özel klasör</button>
         </div>
-        <div style="display:flex;gap:8px;align-items:center">
-          <div class="field" style="flex:1;min-width:0">${icon('folder')}<span class="out-path">${esc(s.outputMode === 'custom' && s.outputDir ? s.outputDir : '<jar klasörü>\\<ad>-src')}</span></div>
+        <div class="row">
+          <div class="field">${icon('folder')}<span class="out-path"><bdi dir="ltr">${esc(s.outputMode === 'custom' && s.outputDir ? s.outputDir : '<jar klasörü>\\<ad>-src')}</bdi></span></div>
           <button class="btn" id="setPickOut">Seç</button>
         </div>
       </div>
-      ${toggleRow('openBrowserOnDone', 'Bitince sonucu göster', 'İşlem bitince özet kartı ve gezgin kısayolu açılır')}
-      ${toggleRow('compactNav', 'Kompakt gezinme', 'Üst menüde sadece ikonlar görünür, metin etiketleri gizlenir')}
+      ${toggleRow('openBrowserOnDone', 'Bitince gezgini aç', 'Tek JAR sorunsuz bitince kaynak kod doğrudan Kod Gezgini\'nde açılır')}
+    </div>
+    <div class="glass panel">
+      <div class="panel-title">${icon('keyboard')}Klavye kısayolları</div>
+      <div class="keys">${SHORTCUTS.map(([k, d]) => `<kbd>${k}</kbd><span>${d}</span>`).join('')}</div>
     </div>
     <div class="glass panel" id="setSystem"><div class="panel-title">${icon('coffee')}Sistem</div><div class="muted">Yükleniyor…</div></div>
     <div class="glass panel">
-      <div class="panel-title">${icon('sparkle')}Hakkında</div>
+      <div class="panel-title">${icon('info')}Hakkında</div>
       <dl class="about-list">
         <dt>Ana decompiler</dt><dd>Vineflower 1.12.0</dd>
-        <dt>Onarım</dt><dd>Vineflower 1.10.1 · CFR 0.152 · Procyon 0.6.0</dd>
+        <dt>Onarım</dt><dd>Vineflower 1.10.1 · CFR 0.152 · Procyon 0.6.0 · JD-Core 1.1.3</dd>
         <dt>Bytecode</dt><dd>ASM 9.11.1</dd>
         <dt>Eşlemeler</dt><dd>Mojang (resmi), Yarn, Intermediary, MCPConfig, MCP</dd>
       </dl>
-      <p class="muted small" style="margin:14px 0 0">Eşlemeler ilk kullanımda indirilip önbelleğe alınır; sonrasında çevrimdışı da çalışır.</p>
+      <p class="muted small">Eşlemeler ilk kullanımda indirilip önbelleğe alınır; sonrasında çevrimdışı da çalışır.</p>
     </div>`;
   renderMotionPanel($('#setMotion'));
   renderOptionsDefaults($('#setDefaults'));
@@ -1682,7 +1506,7 @@ async function renderSettings(animate = false) {
       <dt>Önbellek</dt><dd>${fmtSize(size)}</dd>
       <dt>Sürüm</dt><dd>JarGlass ${esc(info.appVersion)}</dd>
     </dl>
-    <div style="display:flex;gap:8px;margin-top:14px">
+    <div class="action-bar" style="margin-top:14px">
       <button class="btn" id="setClearCache">${icon('trash')}Eşleme önbelleğini temizle</button>
     </div>`;
   $('#setClearCache').addEventListener('click', async () => { await jg.clearCache(); toast('Önbellek temizlendi'); renderSettings(); });

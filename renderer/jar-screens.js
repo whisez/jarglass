@@ -6,7 +6,7 @@
 // ======================================================================== JAR Analizi (envanter)
 
 function bindInventory() {
-  $('#invPick').addEventListener('click', pickInventoryJar);
+  resetInventoryEmpty();
   $('#invSearch').addEventListener('input', renderInventoryTable);
   $('#invTableWrap').addEventListener('click', (e) => {
     const row = e.target.closest('.inv-row');
@@ -14,17 +14,19 @@ function bindInventory() {
   });
   $('#bcClose').addEventListener('click', closeBytecode);
   $('#bcOverlay').addEventListener('click', (e) => { if (e.target.id === 'bcOverlay') closeBytecode(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#bcOverlay').classList.contains('show')) closeBytecode(); });
 }
 
+let bcReturnFocus = null;
 async function openBytecode(className) {
+  bcReturnFocus = document.activeElement;
   const overlay = $('#bcOverlay');
   overlay.classList.add('show');
+  $('#bcClose').focus();
   $('#bcTitle').textContent = className.replace(/\//g, '.');
-  $('#bcBody').innerHTML = `<div class="inv-section muted" style="grid-column:1/-1">Okunuyor…</div>`;
+  $('#bcBody').innerHTML = stateCard({ kind: 'loading', title: 'Bytecode okunuyor…' });
   const { result, error } = await jg.bytecode(state.inventory.file, className);
   if (error || !result) {
-    $('#bcBody').innerHTML = `<div class="inv-section muted" style="grid-column:1/-1">${esc(error || 'Bytecode okunamadı')}</div>`;
+    $('#bcBody').innerHTML = stateCard(errorState(error || 'Bytecode okunamadı'));
     return;
   }
   state.bytecode = result;
@@ -33,6 +35,7 @@ async function openBytecode(className) {
 
 function closeBytecode() {
   $('#bcOverlay').classList.remove('show');
+  if (bcReturnFocus && bcReturnFocus.isConnected) bcReturnFocus.focus();
 }
 
 function renderBytecodeModal(selected) {
@@ -44,8 +47,8 @@ function renderBytecodeModal(selected) {
     `<div class="bc-member ${selected && selected.kind === 'method' && selected.i === i ? 'sel' : ''}" data-kind="method" data-i="${i}"><span class="nm">${esc(m.name)}</span><span class="ds">${esc(m.desc)}</span></div>`).join('');
   $('#bcBody').innerHTML = `
     <div class="bc-members">
-      <h5>Alanlar (${d.fields.length})</h5>${fieldRows || '<div class="muted" style="padding:4px 8px">yok</div>'}
-      <h5>Metotlar (${d.methods.length})</h5>${methodRows || '<div class="muted" style="padding:4px 8px">yok</div>'}
+      <h5>Alanlar (${d.fields.length})</h5>${fieldRows || '<div class="muted">yok</div>'}
+      <h5>Metotlar (${d.methods.length})</h5>${methodRows || '<div class="muted">yok</div>'}
       ${d.bootstrapMethods.length ? `<h5>invokedynamic bootstrap (${d.bootstrapMethods.length})</h5>${
         d.bootstrapMethods.map((b) => `<div class="bc-member" style="cursor:default"><span class="nm">${esc(b.name)}</span><span class="ds">${esc(b.owner.replace(/\//g, '.'))}</span></div>`).join('')
       }` : ''}
@@ -74,17 +77,14 @@ async function runMapping() {
   if (!targets.length) { toast('En az bir hedef eşleme seç', 'err'); return; }
   if (targets.length > 2) { toast('En fazla 2 hedef karşılaştırılabilir', 'err'); return; }
   const btn = $('#mapRun');
-  btn.disabled = true;
-  const prev = btn.innerHTML;
-  btn.innerHTML = `${icon('clock')}İndiriliyor…`;
-  $('#mapResults').innerHTML = `<div class="inv-section muted">Eşleme(ler) indiriliyor ve ayrıştırılıyor — büyük sürümlerde biraz sürebilir…</div>`;
+  setBusy(btn, true);
+  $('#mapResults').innerHTML = stateCard({ kind: 'loading', title: 'Eşlemeler indiriliyor…', text: 'İlk seferde biraz sürebilir; sonrasında önbellekten açılır.' });
   try {
     const { result, error } = await jg.mapping(version, sourceNs, targets);
-    if (error || !result) { $('#mapResults').innerHTML = `<div class="inv-section muted">${esc(error || 'Eşleme alınamadı')}</div>`; return; }
+    if (error || !result) { $('#mapResults').innerHTML = stateCard(errorState(error || 'Eşleme alınamadı')); return; }
     renderMappingResults(result);
   } finally {
-    btn.disabled = false;
-    btn.innerHTML = prev;
+    setBusy(btn, false);
   }
 }
 
@@ -132,28 +132,30 @@ function mapTargetLabel(target) {
 // ======================================================================== Benchmark Lab
 
 function bindBenchmark() {
-  $('#benchRun').addEventListener('click', runBenchmark);
+  benchEmpty({ ic: 'gauge', title: 'Decompiler motorlarını karşılaştır', text: 'Vineflower, CFR, Procyon ve JD-Core; lambda, generics, record, enum ve switch, try-with-resources, iç/anonim sınıf ve bridge metot içeren sabit bir test setinde çalıştırılır.', actions: [{ id: 'benchRun', label: 'Testi başlat', icon: 'play', primary: true }] });
+}
+function benchEmpty(o) {
+  $('#benchEmpty').className = 'state glass ' + (o.kind || '') + (state.benchmark ? ' hidden' : '');
+  $('#benchEmpty').innerHTML = stateHtml(o);
+  if ($('#benchRun')) $('#benchRun').addEventListener('click', runBenchmark);
 }
 
 async function runBenchmark() {
-  const btn = document.getElementById('benchRunAgain') || $('#benchRun');
-  btn.disabled = true;
-  const prevHtml = btn.innerHTML;
-  btn.innerHTML = `${icon('clock')}Çalışıyor…`;
-  try {
-    const { result, error } = await jg.benchmark();
-    if (error || !result) { toast(error || 'Benchmark çalıştırılamadı', 'err'); return; }
-    state.benchmark = result;
-    go('benchmark');
-    renderBenchmark();
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = prevHtml;
+  const again = document.getElementById('benchRunAgain');
+  if (again) setBusy(again, true);
+  else benchEmpty({ kind: 'loading', title: 'Motorlar test ediliyor…', text: 'Dört motor aynı sınıfları sırayla çözüyor.' });
+  const { result, error } = await jg.benchmark();
+  if (error || !result) {
+    if (again) { setBusy(again, false); toastError(error || 'Benchmark çalıştırılamadı'); } else benchEmpty(errorState(error || 'Benchmark çalıştırılamadı', [{ id: 'benchRun', label: 'Yeniden dene', icon: 'play', primary: true }]));
+    return;
   }
+  state.benchmark = result;
+  if (currentView() === 'benchmark') go('benchmark');
+  renderBenchmark();
 }
 
 const BENCH_STATUS_BADGE = {
-  ok: '<span class="badge ok">ok</span>',
+  ok: '<span class="badge ok">tam</span>',
   partial: '<span class="badge warn">kısmi</span>',
   failed: '<span class="badge err">hatalı</span>',
   missing: '<span class="badge err">yok</span>',
@@ -164,7 +166,7 @@ function renderBenchmark() {
   const engines = d.engineRuns.map((e) => e.engine);
   $('#benchRoot').innerHTML = `
     <div class="inv-summary glass">
-      <b>${fmtNum(d.fixtures.length)} fixture</b>
+      <b>${fmtNum(d.fixtures.length)} test sınıfı</b>
       <span class="chip">${fmtNum(d.totalMs)} ms toplam</span>
       <span class="grow"></span>
       <button class="btn ghost" id="benchRunAgain">${icon('play')}Tekrar çalıştır</button>
@@ -175,14 +177,14 @@ function renderBenchmark() {
           <div class="bec-name">${esc(e.engine)}</div>
           <div class="bec-time">${fmtNum(e.elapsedMs)} ms</div>
           <div class="bec-counts">
-            <span class="badge ok">${e.ok} ok</span>
+            <span class="badge ok">${e.ok} tam</span>
             ${e.partial ? `<span class="badge warn">${e.partial} kısmi</span>` : ''}
             ${e.failed ? `<span class="badge err">${e.failed} hatalı</span>` : ''}
             ${e.missing ? `<span class="badge err">${e.missing} yok</span>` : ''}
           </div>
         </div>`).join('')}
     </div>
-    <div class="inv-table-wrap" style="flex:1">
+    <div class="inv-table-wrap glass">
       <table class="inv-table">
         <thead><tr><th>Java yapısı</th>${engines.map((e) => `<th>${esc(e)}</th>`).join('')}</tr></thead>
         <tbody>${d.fixtures.map((f) => `<tr>
@@ -213,12 +215,14 @@ async function pickInventoryJar() {
   const paths = await jg.pickJars();
   if (!paths.length) return;
   const file = paths[0];
-  const empty = $('#invEmpty');
-  empty.innerHTML = `<svg><use href="#i-layers"/></svg><h2>${esc(basename(file))} taranıyor…</h2><p class="muted">Sınıflar, kaynaklar ve manifest okunuyor — çıkarma yapılmıyor, sadece okuma.</p>`;
+  const again = $('#invPickAnother');
+  if (again) setBusy(again, true);
+  inventoryEmpty({ kind: 'loading', title: `${basename(file)} taranıyor…`, text: 'Sınıflar, kaynaklar ve manifest okunuyor. JAR çıkarılmaz.' });
   const { result, error } = await jg.inventory(file);
   if (error || !result) {
-    toast(error || 'JAR envanteri çıkarılamadı', 'err');
-    resetInventoryEmpty();
+    if (again) { setBusy(again, false); toastError(error || 'JAR envanteri çıkarılamadı'); }
+    inventoryEmpty(errorState(error || 'JAR envanteri çıkarılamadı', [{ id: 'invPick', label: 'Başka JAR seç', icon: 'folder', primary: true }]));
+    setScene({ mode: 'error' }, 3500);
     return;
   }
   state.inventory = { file, ...result };
@@ -229,13 +233,13 @@ async function pickInventoryJar() {
   renderInventoryTable();
 }
 
+function inventoryEmpty(o) {
+  $('#invEmpty').className = 'state glass ' + (o.kind || '') + (state.inventory ? ' hidden' : '');
+  $('#invEmpty').innerHTML = stateHtml(o);
+  if ($('#invPick')) $('#invPick').addEventListener('click', pickInventoryJar);
+}
 function resetInventoryEmpty() {
-  const empty = $('#invEmpty');
-  empty.innerHTML = `<svg><use href="#i-layers"/></svg><h2>Bir JAR seç</h2>
-    <p class="muted">Herhangi bir JAR'ın (çıkarmadan) paket/sınıf/metot envanterini, manifest'ini,
-      kaynak dosyalarını ve olası çakışmaları gör.</p>
-    <button class="btn primary" id="invPick"><svg><use href="#i-folder"/></svg> JAR Seç</button>`;
-  $('#invPick').addEventListener('click', pickInventoryJar);
+  inventoryEmpty({ ic: 'layers', title: 'Bir JAR seç', text: 'Paketleri, sınıfları, manifest\'i ve çakışmaları JAR\'ı çıkarmadan görürsün.', actions: [{ id: 'invPick', label: 'JAR seç', icon: 'folder', primary: true }] });
 }
 
 function renderInventorySummary() {
@@ -249,7 +253,7 @@ function renderInventorySummary() {
   if (d.duplicateClasses.length) chips.push(`<span class="badge warn">${fmtNum(d.duplicateClasses.length)} çakışan sınıf</span>`);
   if (d.unresolvedSupertypes.length) chips.push(`<span class="badge warn">${fmtNum(d.unresolvedSupertypes.length)} çözülemeyen üst tip</span>`);
   if (!d.duplicateClasses.length && !d.unresolvedSupertypes.length && !d.brokenClasses) chips.push(`<span class="badge ok">${icon('check')}çakışma bulunamadı</span>`);
-  $('#invSummary').innerHTML = `<b style="margin-right:6px">${esc(basename(d.file))}</b>` + chips.join('')
+  $('#invSummary').innerHTML = `<b>${esc(basename(d.file))}</b>` + chips.join('')
     + `<span class="grow"></span><button class="btn ghost" id="invPickAnother">${icon('folder')}Başka JAR</button>`;
   $('#invPickAnother').addEventListener('click', pickInventoryJar);
 }
@@ -339,7 +343,7 @@ function renderInventoryTable() {
   $('#invTableWrap').innerHTML = `<table class="inv-table"><thead><tr>
       <th>Sınıf</th><th>Erişim</th><th>Üst sınıf</th><th class="num">Metot</th><th class="num">Alan</th><th class="num">Boyut</th>
     </tr></thead><tbody>${shown.map((c) => `<tr class="inv-row" data-cls="${esc(c.name)}" title="Bytecode için tıkla">
-      <td class="nm mono">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</td>
+      <td class="nm mono" title="${esc(c.name.replace(/\//g, '.'))}">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</td>
       <td class="muted">${esc(c.access)}</td>
       <td class="muted mono">${c.superName ? esc(c.superName.replace(/\//g, '.')) : ''}</td>
       <td class="num">${c.methods}</td><td class="num">${c.fields}</td><td class="num">${fmtSize(c.size)}</td>

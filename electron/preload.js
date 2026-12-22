@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('jg', {
   allow: (dir) => ipcRenderer.invoke('fs:allow', dir),
   list: (dir) => ipcRenderer.invoke('fs:list', dir),
   walk: (dir) => ipcRenderer.invoke('fs:walk', dir),
+  search: (dir, query) => ipcRenderer.invoke('fs:search', dir, query),
   read: (file) => ipcRenderer.invoke('fs:read', file),
 
   open: (p) => ipcRenderer.invoke('shell:open', p),

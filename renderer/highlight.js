@@ -109,5 +109,5 @@
     return toLines(tokenize(text, rules, lang === 'code'));
   }
 
-  window.Highlight = { render, langOf };
+  window.Syntax = { render, langOf };
 })();

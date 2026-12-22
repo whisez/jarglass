@@ -9,16 +9,16 @@ import JavaScriptObfuscator from "javascript-obfuscator";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const backupDir = path.join(root, ".obf-backup");
 
-// index.html loads these four as separate classic <script> tags sharing ONE global scope (no
+// index.html loads these as separate classic <script> tags sharing ONE global scope (no
 // bundler, no modules). Obfuscating each independently gives each one its own internally-generated
 // top-level helper (string-array pool/decoder, ...), and javascript-obfuscator places that helper
 // at the OUTERMOST scope of its output regardless of how the input source was wrapped — wrapping
 // each file in its own IIFE before obfuscation does NOT contain it. Two files' helpers can then
 // collide at the shared global scope: whichever script runs last silently overwrites the earlier
 // same-named helper, breaking everything downstream (this is exactly what made the whole UI
-// unresponsive). The reliable fix is to concatenate all four into one script and obfuscate that as
+// unresponsive). The reliable fix is to concatenate all of them into one script and obfuscate that as
 // a single unit, so there is only one of everything and nothing to collide with.
-const RENDERER_BUNDLE_ORDER = ["renderer/highlight.js", "renderer/jar-screens.js", "renderer/app.js", "renderer/media.js", "renderer/effects.js"];
+const RENDERER_BUNDLE_ORDER = ["renderer/highlight.js", "renderer/jar-screens.js", "renderer/search.js", "renderer/app.js", "renderer/media.js"];
 const RENDERER_BUNDLE_INTO = "renderer/app.js"; // index.html keeps loading all of these <script> tags;
 // the other ones become empty stubs so their tags are harmless no-ops.
 

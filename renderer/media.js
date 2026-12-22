@@ -4,6 +4,7 @@
 (function () {
   const $ = (s) => document.querySelector(s);
   const KEY = 'jg.theme';
+  try { localStorage.removeItem('jg.fx.v1'); } catch { /* eski sürümün kaldırılan efekt ayarı */ }
   const SWATCHES = ['#38bdf8', '#818cf8', '#a78bfa', '#c084fc', '#2dd4bf', '#34d399', '#facc15', '#fb923c', '#f43f5e', '#f472b6', '#60a5fa', '#e2e8f0'];
   const defaults = { color: '#38bdf8', music: true, beat: true, lyrics: true, player: true };
   let theme = { ...defaults };
@@ -189,36 +190,28 @@
     R.innerHTML = line(idx + 1, 'next') + line(idx + 2, 'next') + line(idx + 3, '') + line(idx + 4, '') + line(idx + 5, '');
   }
 
-  function renderPlayer(changedTrack = false) {
+  function renderPlayer() {
     const hasTrack = track && track.type === 'track';
     const show = theme.player;
     $('#player').hidden = !show;
     $('#btnShowPlayer').hidden = !!theme.player;
-    document.body.classList.toggle('player-on', !!show);
     if (!show) return;
     if (!hasTrack) {
-      $('#plTitle').textContent = 'Şu an çalan şarkı yok';
+      $('#plTitle').textContent = 'Çalan şarkı yok';
       $('#plTitle').title = '';
-      $('#plArtist').textContent = 'Spotify · YouTube · Tarayıcı otomatik algılanır';
+      $('#plArtist').textContent = 'Kendiliğinden algılanır';
       $('#plPlayIcon').innerHTML = '<use href="#i-play"/>';
       $('#plProgress').style.width = '0%';
       $('#plPos').textContent = '0:00';
       $('#plDur').textContent = '0:00';
-      $('#player').classList.add('idle');
       return;
     }
     const titleEl = $('#plTitle');
     titleEl.textContent = track.title || 'Bilinmeyen parça';
     titleEl.title = track.title || '';
-    if (changedTrack) {
-      titleEl.classList.remove('edit-pop');
-      void titleEl.offsetWidth;
-      titleEl.classList.add('edit-pop');
-    }
     const statusTxt = track.status === 'Playing' ? 'Çalıyor' : 'Duraklatıldı';
     $('#plArtist').textContent = [track.artist && track.artist.replace(/\s*-\s*Topic$/, ''), track.app, statusTxt].filter(Boolean).join(' · ');
     $('#plPlayIcon').innerHTML = `<use href="#i-${track.status === 'Playing' ? 'pause' : 'play'}"/>`;
-    $('#player').classList.toggle('idle', track.status !== 'Playing');
   }
 
   function onMedia(ev) {
@@ -226,7 +219,7 @@
       track = null;
       trackKey = '';
       $('#plArt').innerHTML = '<svg><use href="#i-music"/></svg>';
-      renderPlayer(false);
+      renderPlayer();
       renderLyrics(true);
       updateTarget();
       return;
@@ -242,7 +235,7 @@
       if (ev.thumb) artToColor(ev.thumb); else artColor = null;
       loadLyrics(ev);
     }
-    renderPlayer(changed);
+    renderPlayer();
     updateTarget();
   }
   jg.onMedia(onMedia);
@@ -263,7 +256,6 @@
     $('#thBeat').checked = theme.beat;
     $('#thLyrics').checked = theme.lyrics;
     $('#thPlayer').checked = theme.player;
-    document.body.classList.toggle('no-beat', !theme.beat);
   }
   document.querySelectorAll('.swatch').forEach((s) => s.addEventListener('click', () => { theme.color = s.dataset.c; save(); syncPop(); updateTarget(); }));
   $('#customColor').addEventListener('input', (e) => { theme.color = e.target.value; save(); syncPop(); updateTarget(); });
@@ -283,16 +275,19 @@
   syncPop();
 
   // ------------------------------------------------------------------ frame loop
+  const written = {};
+  function setVar(k, v) { if (written[k] !== v) { written[k] = v; root.setProperty(k, v); } }
   function frame(now) {
     analyse(now);
     beat *= 0.86;
     cur.h = hueStep(cur.h, target.h, 0.04);
     cur.s += (target.s - cur.s) * 0.04;
     cur.l += (target.l - cur.l) * 0.04;
-    root.setProperty('--ah', cur.h.toFixed(1));
-    root.setProperty('--as', cur.s.toFixed(1) + '%');
-    root.setProperty('--al', cur.l.toFixed(1) + '%');
-    root.setProperty('--beat', theme.beat ? beat.toFixed(3) : '0');
+    // <html> üstündeki değişkenler tüm sayfanın stilini yeniden hesaplatır: yalnız değer değişince yaz
+    setVar('--ah', cur.h.toFixed(1));
+    setVar('--as', cur.s.toFixed(1) + '%');
+    setVar('--al', cur.l.toFixed(1) + '%');
+    window.jgBeat = theme.beat && beat > 0.01 ? beat : 0;   // yalnız 3D sahne okur
     if (track && track.type === 'track') {
       const p = position();
       $('#plProgress').style.width = (track.duration > 0 ? (p / track.duration) * 100 : 0) + '%';
@@ -303,7 +298,7 @@
     requestAnimationFrame(frame);
   }
   updateTarget();
-  renderPlayer(false);
+  renderPlayer();
   requestAnimationFrame(frame);
   jg.mediaLast().then((ev) => { if (ev) onMedia(ev); });
   startAudio();

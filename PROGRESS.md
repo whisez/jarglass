@@ -7,8 +7,8 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 | Faz | Durum |
 |---|---|
 | 0 Keşif | bitti |
-| 1 Arayüz | sürüyor |
-| 2-10 | başlamadı, Faz 1 onayı bekleniyor |
+| 1 Arayüz | bitti, kullanıcı onayı bekleniyor |
+| 2-10 | başlamadı |
 
 ## Faz 0 — bulgular
 
@@ -42,3 +42,31 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 Önce ölçümü (gson 2.13.2, 203 sınıf): 22,0 sn, 13 metot onarıldı, 5 sınıf kısmi. Motor testleri: 38/38 geçti.
 
 **Uyarı:** 1. madde "jar kodunu asla çalıştırma" kuralına aykırı. Düzeltilene kadar güvenilmeyen jar'da "Deobfuscation" kapalı tutulmalı; "Deobf + Güvenlik Tara" da aynı kodu kullanır. Faz 6 yerine Faz 2'den önce ele alınması önerilir.
+
+## Faz 1 — biten
+
+- **1A** Parçacık/şimşek geçişi, fırtına tuvali, `effects.*`, `identity3d.js`, `motion.css`, `theme.css` silindi. Kaynakta kalıntı yok (grep boş). Sonuç ekranı artık ~16 sn beklemeden açılıyor.
+- **1B** `renderer/scene.js`: Three.js r169 (yerel, zaten projedeydi). Kalite Kapalı/Düşük/Yüksek; kart yetişmezse 4 basamakta düşer; odak yokken, kod okunurken, hareket kapalıyken durur; WebGL yoksa sabit zemin.
+- **1C** Gerçek yan menü. Kök neden: `@media` kurallarının yazıları `display:none` yapması + gizli taşma.
+- **1D** `renderer/tokens.css` tek değişken dosyası, koyu/açık/sistem teması, ortak boş/yükleniyor/hata kartları, `renderer/search.js` (Ctrl+F, Ctrl+Shift+F), kısayollar.
+- Yukarıdaki tablodan kapananlar: 2, 3, 4, 5, 13, 14.
+
+### Ölçümler
+- Etiketler: 7 sayfa x 3 boyut x %100/125/150, boşta ve decompile sürerken, 882 kontrol, 0 hata (koyu ve açık). En düşük menü kontrastı 9,48:1.
+- Sahne: 60 FPS (geliştirme bilgisayarı; zayıf ekran kartında denenmedi). CPU payı kapalıya göre yaklaşık +0,5 ile +1,5 puan (12 çekirdeğin toplamı üzerinden).
+- Decompile süresi (gson, 6'şar koşu, ortalama): sahne kapalı 9,76 sn, Yüksek 10,27 sn. Fark 0,5 sn (%5); koşular 8,4–11,6 sn arasında dalgalandığı için kesin değil, "hiç yavaşlatmıyor" denemez.
+- Motor testleri 38/38.
+
+### Araç
+`npx electron scripts/ui-check/run.cjs scripts/ui-check/etiketler.cjs <çıktı>` (`JARGLASS_TEST_JAR`) ve `kisayollar.cjs` (`JARGLASS_TEST_SRC` = gson çıktı klasörü).
+
+## Bilinen hatalar (Faz 1'de görüldü, sonraki fazlara)
+- 1. madde (jar kodunun çalıştırılması) duruyor. Faz 2'den önce yapılması önerilir.
+- İptal edilen iş yarım `-src` klasörü bırakıyor, sonraki çıktı `-src-2` oluyor (Faz 2).
+- Kesik/bozuk JAR'dan kurtarılan sınıflar gösteriliyor ama "dosya eksik" uyarısı yok (Faz 4).
+- "Kalan süre" tahmini tutarsız, %65'te "~0 sn" diyebiliyor (Faz 2).
+- Güvenlik raporu, çözülecek bir şey yokken "%100" yazıyor (Faz 6).
+- Aynı JAR'ın çıktısı koşular arasında küçük fark gösteriyor (onarılan 10/12, zip boyutu) (Faz 3).
+- Kurulum paketi bu fazda üretilip denenmedi; müzik oynatıcısı gerçek şarkıyla denenmedi.
+
+Sıradaki adım: onay sonrası önce 1. madde, sonra Faz 2.
