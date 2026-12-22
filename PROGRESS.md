@@ -11,7 +11,13 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 | Ara iş: jar kodu çalıştırılmıyor | bitti |
 | 2 Çalışma ekranı | bitti |
 | 3 Ölçüm | bitti |
-| 4-10 | başlamadı |
+| 4 Sağlamlık | bitti |
+| 5 Decompiler zinciri | bitti |
+| 6 Deobfuscation | bitti |
+| 7 İsimler ve Minecraft | bitti |
+| 8 Çıktı | bitti; Forge/NeoForge derlemesi doğrulanmadı |
+| 9 Hız | kısmen; büyük jar hâlâ yavaş |
+| 10 Kapanış | bitti |
 
 ## Faz 0 — bulgular
 
@@ -177,7 +183,7 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 - 10 adım; sırası değişir, tek tek kapanır (Ayarlar). Sınıfı bozan adım o sınıf için geri alınır.
 - Yeni adımlar: gizlenmiş çağrılar, sabit hesap ve sahte koşul, düzleştirilmiş akış, sabit adlı reflection, köprü metot adları.
 - Sonuç ve tarama ekranında adım sonuçları, kapalı kasa uyarısı, "Gerek yok" ibaresi. Kasa kapalıysa kalite puanı 0.
-- korumali (tek koşu, Faz 5 etkisi dahil): hatalı metot 180/363 → 6/283, yeniden derlenen 13/24 → 20/23, metin 207 → 214/216. Deobf sonrası sınıflar 113/113 aynı davranıyor.
+- korumali (tek koşu, Faz 5 etkisi dahil): hatalı metot 180/363 → 6/283, yeniden derlenen 13/24 → 20/23, metin 207 → 214/216. Deobf sonrası sınıflar 113/113 aynı davranıyor. Bu sayılar yalnız Faz 6 dalındandı; birleşik motorda 12/283 ve 17/23 çıkıyor, farkın nedeni araştırılmadı.
 - Temiz jar'larda (duz, gson, kotlin) hiçbir sınıf değişmiyor. 23 yeni birim testi.
 - Sınırlar: yalnız Radon VM çözülür. Şifreli kasa açılamaz, çünkü jar kodu çalıştırılmaz. korumali'de 3 sınıf hâlâ derlenmiyor. Reflection adımı yalnız üretilmiş örnekle denendi.
 
@@ -214,6 +220,35 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 - Önceki çıktının içinden açılan jar artık çıktı temizlenirken silinmiyor.
 - Kendini katlayan ifade "sabit hesap" adımını kilitlemiyor.
 
-## Paralel dallar
+## Faz 9: hız (kısmen)
 
-Faz 4, 6, 7 ve 8 ayrı dallarda (`faz4`, `faz6`, `faz7`, `faz8`); `gelistirme` dalına henüz birleştirilmedi. Sonra Faz 9 (hız) ve Faz 10 (kapanış).
+- Onarımda her dosya decompiler sırasını kendi başına geçiyor; az sınıfta hepsi birlikte başlıyor, tekrarlanan ayrıştırmalar saklanıyor. Üretilen kaynaklar bire bir aynı.
+- Art arda birer koşu, yüklü makine: duz 7,4 → 5,8 sn, modern 9,6 → 8,2, adsiz 8,6 → 8,8, javaparser 77,7 → 69,8, büyük jar (2795 sınıf) 222,8 → 214,0.
+- Büyük jar'daki fark gürültü içinde: derleyici denetimi ve onarımı hâlâ yaklaşık 2 dakika. Sıradaki aday, onarım denemelerini grup halinde derlemek.
+
+## Faz 10: kapanış
+
+12 örnek jar, taban bf7dddd (4 GB, 3 koşu) ile son hal (3 GB, 1 koşu). Yığın farklı olduğu için süre ve RAM kabaca karşılaştırılır.
+
+| | Önce | Sonra |
+|---|---|---|
+| Çözülen sınıf | 321/382 (%84,0) | 352/380 (%92,6) |
+| Hatalı metot | 981/3580 (%27,4) | 370/3413 (%10,8) |
+| Yeniden derlenen dosya | 187/358 (%52,2) | 292/358 (%81,6) |
+| Aynı davranış | 418/617 | 501/617 |
+| Süre | 59,7 sn | 94,3 sn |
+
+- Kalan 370 hatalı metodun 262'si, 113 davranış farkının da tamamına yakını açılamayan şifreli kasadan (`kasa`).
+- Kurulum derlendi. Paketlenmiş uygulama açılıp jar çıkardı (21/21, hata yok), ikinci kez açılınca tek pencere kaldı. Kurulum sihirbazı çalıştırılmadı.
+- Eksik kütüphane iskeletleri (`stub` dalı, 9622b15) birleştirilmedi: çıkan kodu iyileştirmiyor, Fabric örneklerinde süreyi ve belleği yaklaşık ikiye katlıyor.
+
+### Kalan sorunlar
+
+- Büyük jar'larda süre: 2795 sınıf yaklaşık 3,5 dakika (başta 100 sn).
+- Yalnız Radon sanal makinesi çözülür; anahtarı çalışırken oluşan şifreli kasa açılamaz.
+- Kotlin sınıfları Java olarak yazılır, çoğu derlenmez.
+- Forge, NeoForge ve tam Fabric Gradle derlemesi denenmedi (indirme gerekir).
+- Karşılaştırma `true`/`false` dönüş farkını göremez; "fark görülmedi" birebir eşdeğerlik değildir.
+- Eksik Minecraft kütüphanesine bağlı dosyalar derleyiciyle denetlenemez.
+- JarProtector tarafı (dokunulmadı): bir lambda'yı bozuyor (`AbstractMethodError`, LruCache) ve 18 katman seçilince bitişte 14 yazıyor.
+- Gerçek karartılmış bir mod ile denenmedi; bütün örnekler üretilmiş ya da açık kaynak.
