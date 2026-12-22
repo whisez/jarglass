@@ -227,7 +227,10 @@ final class BuildFiles {
                     p.versions.put("yarn_version", ProjectMeta.isVersion(y) ? new ProjectMeta.Known(y, "isimler bu eşlemeyle çözüldü") : ProjectMeta.Known.none("eşleme sürümü okunamadı"));
                 }
             }
-            case "forge", "legacyforge" -> p.versions.put("forge_version", m.forge);
+            case "forge", "legacyforge" -> {
+                p.versions.put("forge_version", m.forge);
+                if (needsMcp(p)) p.versions.put("mcp_version", ProjectMeta.Known.none("kaynak bir MCP eşlemesiyle çözülmedi; yazılacak biçim: stable_39-1.12"));
+            }
             case "neoforge" -> p.versions.put("neoforge_version", m.neoforge);
             default -> {}
         }
@@ -366,10 +369,17 @@ final class BuildFiles {
 
     private static final Pattern MCP = Pattern.compile("(stable|snapshot(?:_nodoc)?)_(\\d+)-([\\d.]+)");
 
+    /** Mojang published its names from 1.14.4 on; before that ForgeGradle needs an MCP version, and only the names used say which. */
+    private static boolean needsMcp(Project p) {
+        String mc = p.meta.minecraft.value();
+        return !MCP.matcher(p.mapping).find() && (mc == null ? p.kind.equals("legacyforge") : MappingProvider.compareVer(mc, "1.14.4") < 0);
+    }
+
     private static void minecraftBlock(StringBuilder g, Project p) {
         g.append("minecraft {\n");
         Matcher mcp = MCP.matcher(p.mapping);
         if (mcp.find()) g.append("    mappings channel: '").append(mcp.group(1)).append("', version: '").append(mcp.group(2)).append('-').append(mcp.group(3)).append("'\n");
+        else if (needsMcp(p)) g.append("    mappings channel: mcp_version.substring(0, mcp_version.lastIndexOf('_')), version: mcp_version.substring(mcp_version.lastIndexOf('_') + 1)\n");
         else g.append("    mappings channel: 'official', version: minecraft_version\n");
         for (String at : p.meta.accessTransformers) g.append("    accessTransformer = file(").append(quoted("src/main/resources/" + at)).append(")\n");
         g.append("}\n");

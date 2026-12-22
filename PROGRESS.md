@@ -144,6 +144,16 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 
 Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 
+## Faz 4: sağlamlık
+
+- Takılan sınıf gerçekten durdurulur. Vineflower'ın kendi süre sınırı `Thread.stop()` kullanıyordu ve Java 20+'da çalışmıyordu; derlemede Vineflower, CFR ve Procyon'a durdurma noktası ekleniyor.
+- Tek kötü sınıf işi bitirmez, başka decompiler'a bırakılır. Bellek biterse, bellek ayrılamazsa ya da Java çökerse neden yazılır ve iş bir kez yeniden denenir.
+- Uygulama kapanınca ya da öldürülünce `java.exe` kalmaz (eski Vineflower dahil; gerçek Electron'da denendi).
+- Bozuk ve yarım arşiv, sahte ve aynı adlı girdi, zip slip, zip bombası, a/A, CON/AUX/NUL, 207 karakterlik Türkçe yol, iç içe jar (5 kat, 2000 adet) ve multi-release test edildi.
+- "Java belleği" ayarı kaydedilip komut satırına geçiyor (`heapGb=4` → `-Xmx4g`).
+- 34 JUnit ve 17 node testi eklendi.
+- Emin olunmayan: 150 sn'lik sessizlik sınırının çok büyük jar'da yanlış alarm verip vermediği.
+
 ## Faz 5: akıllı decompiler zinciri
 
 - `CompileRepair`: her dosya bellekte javac ile derlenir. Hatalı metot önce küçük düzeltmeyle (düşen tür dönüşümü, `super()` sırası), sonra CFR, Procyon, Vineflower 1.10 ve JD-Core çıktısıyla denenir. Derlenen hiçbir şey yüklenmez, çalıştırılmaz.
@@ -161,6 +171,24 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 | adsiz | 106 → 54 / 341 | 14 → 49 / 82 | 114 → 111 / 116 (kalan fark enum adları, Faz 7) |
 
 **Sınırlar:** Minecraft ya da Kotlin kütüphanesi yanında değilse derleyici o dosyaları ölçemez (fabric örneğinde 19/20, kotlin'de 35/52 dosya); bunlarda seçim eski puanlamayla yapılır. Küçük jar'da işlem 2-3 kat uzadı.
+
+## Faz 6: deobfuscation
+
+- 10 adım; sırası değişir, tek tek kapanır (Ayarlar). Sınıfı bozan adım o sınıf için geri alınır.
+- Yeni adımlar: gizlenmiş çağrılar, sabit hesap ve sahte koşul, düzleştirilmiş akış, sabit adlı reflection, köprü metot adları.
+- Sonuç ve tarama ekranında adım sonuçları, kapalı kasa uyarısı, "Gerek yok" ibaresi. Kasa kapalıysa kalite puanı 0.
+- korumali (tek koşu, Faz 5 etkisi dahil): hatalı metot 180/363 → 6/283, yeniden derlenen 13/24 → 20/23, metin 207 → 214/216. Deobf sonrası sınıflar 113/113 aynı davranıyor.
+- Temiz jar'larda (duz, gson, kotlin) hiçbir sınıf değişmiyor. 23 yeni birim testi.
+- Sınırlar: yalnız Radon VM çözülür. Şifreli kasa açılamaz, çünkü jar kodu çalıştırılmaz. korumali'de 3 sınıf hâlâ derlenmiyor. Reflection adımı yalnız üretilmiş örnekle denendi.
+
+## Faz 8: çıktı
+
+- Çıktı bir Gradle projesi: düz Java, Fabric, Forge, NeoForge. Sürümler mod dosyasından okunur; bilinmeyen boş kalır ve derleme açık bir mesajla durur.
+- Bağımlılık tespiti, import düzeni, kod biçimi, iç içe ve çok sürümlü jar desteği.
+- Düz Java projesi bütün olarak derlenir, hatalar rapora yazılır.
+- `rapor.html` (tek dosya, internetsiz, açık/koyu) ve `rapor.json` (şema sürümü 1). Sonuç ekranında "Raporu aç".
+- Gradle ile denendi: duz ve gson, birkaç satır elle düzeltilince derlendi. Fabric'te 20 dosyanın 17'si javac'ta hatasız.
+- Doğrulanamadı: Fabric'in tam Gradle derlemesi, Forge ve NeoForge derlemesi (indirme gerekir). Kotlin sınıfları Java olarak yazılır ve çoğu derlenmez.
 
 ## Paralel dallar
 

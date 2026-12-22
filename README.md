@@ -77,3 +77,7 @@ Motor tek başına da kullanılabilir:
 ```bash
 java -jar engine/build/engine.jar analyze mod.jar
 ```
+
+## Üçüncü taraf bileşenler
+
+Vineflower, CFR ve Procyon derleme sırasında küçük bir değişiklikle paketlenir: takılan işi durdurabilmek için döngülerine durdurma noktası eklenir (`scripts/build-engine.mjs`). JD-Core değiştirilmez. Bileşenlerin lisansları kendi projelerindedir.

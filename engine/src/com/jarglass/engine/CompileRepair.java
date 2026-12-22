@@ -358,6 +358,8 @@ final class CompileRepair {
         if (c.text.startsWith("flexible constructors")) return variant == 0 ? superFirst(s, c.pos) : null;
         Matcher m = CONVERT.matcher(c.text);
         if (!m.find()) return null;
+        Edit apart = storesApart(s, c.start);
+        if (apart != null) return variant == 0 ? apart : null;
         String to = m.group(2).trim();
         if (to.contains("#") || to.contains("capture ") || to.contains("<any>") || to.contains("INT#")) {
             int g = to.indexOf('<');
@@ -380,6 +382,20 @@ final class CompileRepair {
             case 1 -> PRIMITIVE.contains(to) || PRIMITIVE.contains(m.group(1).trim()) ? null : new Edit(c.start, c.end, "(" + to + ")(Object)" + wrap(expr));
             default -> raw.equals(to) ? null : new Edit(c.start, c.end, "(" + raw + ")" + wrap(expr));
         };
+    }
+
+    private static final Pattern FOLDED = Pattern.compile("([ \\t]*)([\\w.$]+\\[\\]) (\\w+) = new ([\\w.$]+)\\[\\]\\{([^\"'(){}]*)\\};");
+
+    /** "Object[] o = new String[]{1};": the stores were separate statements that fail when run; an initializer does not compile. */
+    private static Edit storesApart(String s, int at) {
+        int from = s.lastIndexOf('\n', at) + 1, to = s.indexOf('\n', at);
+        if (to < 0) return null;
+        Matcher m = FOLDED.matcher(s.substring(from, to).stripTrailing());
+        if (!m.matches() || m.group(2).equals(m.group(4) + "[]")) return null;
+        String[] values = m.group(5).split(",");
+        StringBuilder sb = new StringBuilder(m.group(1) + m.group(2) + " " + m.group(3) + " = new " + m.group(4) + "[" + values.length + "];");
+        for (int i = 0; i < values.length; i++) sb.append('\n').append(m.group(1)).append(m.group(3)).append('[').append(i).append("] = ").append(values[i].trim()).append(';');
+        return new Edit(from, from + m.end(), sb.toString());
     }
 
     private static String wrap(String e) {
