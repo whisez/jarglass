@@ -156,7 +156,8 @@ public final class Check {
             ref.types.keySet().removeAll(loader);
         }
         Reference inside = Reference.of(List.of(Path.of(job.program)));
-        int gone = inside.groups.size() - ref.groups.size();
+        // an enum body or a switch table put back into its class makes a group less, but nothing is lost
+        int gone = Math.min(inside.groups.size() - ref.groups.size(), inside.types.size() - ref.types.size());
         if (gone <= 0) return;
         int methods = ref.groups.isEmpty() ? inside.groups.values().stream().mapToInt(Check::methods).sum() : 0;
         r.classes += gone;

@@ -419,9 +419,11 @@ public final class MappingProvider {
     private Mappings mcpCsv(String version) throws IOException {
         String stable = pickMcp(version, "stable");
         String snapshot = pickMcp(version, "snapshot");
+        if (stable == null && snapshot == null && unreachable != null) throw unreachable;
         if (stable == null && snapshot == null) throw new IOException("Bu sürüm için MCP eşlemesi bulunamadı: " + version);
         StringBuilder label = new StringBuilder("MCP");
         Mappings m = null;
+        IOException failed = null;
         // stable first (curated), then the newest snapshot fills names stable does not have yet
         for (String[] pick : new String[][]{{"stable", stable}, {"snapshot", snapshot}}) {
             if (pick[1] == null) continue;
@@ -439,10 +441,11 @@ public final class MappingProvider {
                 fld.forEach(m.fields::putIfAbsent);
                 label.append(label.length() > 3 ? " + " : " ").append(channel).append('_').append(ver);
             } catch (IOException e) {
+                failed = e;
                 Out.warn("MCP " + channel + " alınamadı: " + e.getMessage());
             }
         }
-        if (m == null || (m.methods.isEmpty() && m.fields.isEmpty())) throw new IOException("MCP arşivi alınamadı: " + version);
+        if (m == null || (m.methods.isEmpty() && m.fields.isEmpty())) throw new IOException("MCP arşivi alınamadı: " + version, failed);
         Mappings out = new Mappings(label.toString(), "mcp");
         out.methods.putAll(m.methods);
         out.fields.putAll(m.fields);
@@ -462,6 +465,8 @@ public final class MappingProvider {
         }
     }
 
+    private IOException unreachable; // why the list of MCP exports could not be read
+
     /** Picks the best MCP export of a channel for a Minecraft version (null when none). */
     private String pickMcp(String version, String channel) {
         List<String> versions;
@@ -472,6 +477,7 @@ public final class MappingProvider {
             Matcher mm = Pattern.compile("<version>([^<]+)</version>").matcher(Files.readString(meta));
             while (mm.find()) versions.add(mm.group(1));
         } catch (IOException e) {
+            unreachable = e;
             return null;
         }
         String best = null;

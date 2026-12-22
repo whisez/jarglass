@@ -96,6 +96,7 @@ public final class DecompileJob {
     private int totalTopLevel;
     private Mappings mappings;
     private String mappingInfo = "Yok";
+    private String mappingProblem;
     private String mcVersionUsed;
     private MappingProvider provider;
     private String embeddedInfo;
@@ -123,6 +124,7 @@ public final class DecompileJob {
         analysis.path = input.toString();
         Out.info(analysis.loaderLabel + " · " + analysis.classes + " sınıf · " + analysis.resources + " kaynak · isimler: " + analysis.namespaceLabel);
 
+        List<SourceRename.Op> manual = manualRenames(input);
         Path outRoot = prepareOutput(input);
         Out.info("Çıktı klasörü: " + outRoot);
         tmp = Files.createTempDirectory("jarglass-");
@@ -195,6 +197,12 @@ public final class DecompileJob {
             writeAiHelpFile(outRoot, units);
             writeQualityReport(outRoot, units);
 
+            List<OutputIndex.Archive> archives = new ArrayList<>();
+            for (Unit u : units)
+                if (u.remappedJar != null && !u.saved.isEmpty()) archives.add(new OutputIndex.Archive(u.label, u.srcDir, u.remappedJar, u.saved));
+            OutputIndex.finish(outRoot, input, archives);
+            keepManualRenames(outRoot, manual);
+
             String zipPath = null;
             if (cfg.zip) {
                 Path zip = outRoot.resolveSibling(outRoot.getFileName() + ".zip");
@@ -203,10 +211,6 @@ public final class DecompileJob {
                 Files.move(part, zip, StandardCopyOption.REPLACE_EXISTING);
                 zipPath = zip.toString();
             }
-            List<OutputIndex.Archive> archives = new ArrayList<>();
-            for (Unit u : units)
-                if (u.remappedJar != null && !u.saved.isEmpty()) archives.add(new OutputIndex.Archive(u.label, u.srcDir, u.remappedJar, u.saved));
-            OutputIndex.finish(outRoot, input, archives);
 
             Map<String, Object> done = new LinkedHashMap<>();
             done.put("output", outRoot.toString());
@@ -220,6 +224,8 @@ public final class DecompileJob {
             done.put("damaged", damaged.size());
             done.put("resources", resCount);
             done.put("mapping", mappingInfo);
+            done.put("mappingProblem", mappingProblem);
+            done.put("renamesKept", manualKept);
             done.put("mcVersion", mcVersionUsed);
             done.put("unmapped", unmapped.size());
             done.put("warnings", warnings.size());
@@ -290,6 +296,24 @@ public final class DecompileJob {
         return out;
     }
 
+    private int manualKept;
+
+    /** Names the user gave by hand in the output that is about to be replaced. */
+    private List<SourceRename.Op> manualRenames(Path input) {
+        Path out = cfg.output != null && !cfg.output.isBlank() ? Paths.get(cfg.output).toAbsolutePath().normalize()
+                : input.resolveSibling(input.getFileName().toString().replaceAll("(?i)\\.(jar|zip|litemod)$", "") + "-src");
+        return Files.exists(out.resolve(OutputIndex.MARKER)) ? SourceRename.remembered(out) : List.of();
+    }
+
+    private void keepManualRenames(Path root, List<SourceRename.Op> ops) {
+        List<String> lost = new ArrayList<>();
+        for (SourceRename.Op op : ops)
+            try { SourceRename.apply(root, op, true); manualKept++; }
+            catch (IOException | RuntimeException e) { lost.add((op.kind().equals("class") ? op.cls().replace('/', '.') : op.name()) + " → " + op.to()); }
+        if (manualKept > 0) Out.ok("Elle verilmiş " + manualKept + " ad yeniden uygulandı");
+        if (!lost.isEmpty()) warn("Elle verilmiş " + lost.size() + " ad bu çıktıya uygulanamadı: " + String.join(", ", lost.subList(0, Math.min(8, lost.size()))));
+    }
+
     private static boolean isEmptyDir(Path p) throws IOException {
         if (!Files.isDirectory(p)) return false;
         try (var s = Files.list(p)) { return s.findAny().isEmpty(); }
@@ -309,9 +333,7 @@ public final class DecompileJob {
         Mappings probe = mappings != null ? mappings : new Mappings("Yok", "intermediary");
         Map<String, Integer> pkgCount = new TreeMap<>();
         boolean invalid = false;
-        for (Unit u : units) {
-            Set<String> tops = new TreeSet<>();
-            for (String n : u.analysis.topLevelNames) tops.add(probe.mapClassRaw(n));
+        for (Unit u : units)
             for (String n : u.jar.entries.keySet()) {
                 if (!JarContents.isClass(n)) continue;
                 String mapped = probe.mapClassRaw(n.substring(0, n.length() - 6));
@@ -319,11 +341,19 @@ public final class DecompileJob {
                 pkgCount.merge(slash < 0 ? "" : mapped.substring(0, slash), 1, Integer::sum);
                 if (Mappings.needsFix(mapped)) invalid = true;
             }
-            fixFileNames(probe, tops, pkgCount.keySet());
+        for (Unit u : units) {
+            Set<String> tops = new TreeSet<>();
+            SortedSet<String> nested = new TreeSet<>();
+            for (String n : u.analysis.topLevelNames) tops.add(probe.mapClassRaw(n));
+            for (String n : u.jar.entries.keySet()) {
+                String mapped = !JarContents.isClass(n) || n.indexOf('$') < 0 ? "" : probe.mapClassRaw(n.substring(0, n.length() - 6));
+                if (mapped.indexOf('$', mapped.lastIndexOf('/') + 2) > 0 && !tops.contains(mapped)) nested.add(mapped);
+            }
+            fixFileNames(probe, tops, pkgCount.keySet(), nested);
         }
         if (!probe.classFixes.isEmpty()) {
             invalid = true;
-            Out.info("Aynı dosyaya ya da pakete denk gelen, Windows'ta yasak veya çok uzun " + probe.classFixes.size() + " sınıf adı değiştirildi (ör. "
+            Out.info("Aynı dosyaya ya da bir paket adına denk gelen, Windows'ta yasak veya çok uzun " + probe.classFixes.size() + " sınıf adı değiştirildi (ör. "
                     + probe.classFixes.entrySet().stream().limit(3).map(e -> shortName(e.getKey()) + " → " + shortName(e.getValue())).toList() + ")");
         }
         Map<String, List<String>> byLower = new HashMap<>();
@@ -356,10 +386,16 @@ public final class DecompileJob {
      * A class needs a file of its own: "a" and "A" are one file on Windows, "CON" cannot exist there, 200 letters do
      * not fit in a path, and Java does not accept a class called like a package next to it.
      */
-    static void fixFileNames(Mappings m, Set<String> tops, Set<String> packages) {
+    static void fixFileNames(Mappings m, Set<String> tops, Set<String> packages) { fixFileNames(m, tops, packages, new TreeSet<>()); }
+
+    /** @param nested classes written inside another one, sorted: an outer class is fixed before what is in it */
+    static void fixFileNames(Mappings m, Set<String> tops, Set<String> packages, SortedSet<String> nested) {
         Set<String> takenPackages = new HashSet<>();
         for (String p : packages)
             for (int i = p.length(); i > 0; i = p.lastIndexOf('/', i - 1)) takenPackages.add(p.substring(0, i));
+        // Java reads "a" in "a.b.C" as the class before the package when a class called "a" is in sight
+        Set<String> roots = new HashSet<>(Set.of("java", "javax", "net", "com", "org"));
+        for (String p : packages) if (!p.isEmpty()) roots.add(p.substring(0, (p + "/").indexOf('/')));
         Set<String> used = new HashSet<>();
         for (String t : tops) used.add(t.toLowerCase(Locale.ROOT));
         Set<String> seen = new HashSet<>();
@@ -368,14 +404,23 @@ public final class DecompileJob {
             if (simple.equals("package-info") || simple.equals("module-info")) continue;
             if (simple.length() > 100) base = t.substring(0, t.length() - simple.length()) + simple.substring(0, 80) + "_" + Integer.toHexString(simple.hashCode());
             else if (!SafePaths.segment(simple).equals(simple) && SafePaths.segment(simple).equals("_" + simple)) base = t + "_";
-            // Java reads "a" in "a.b.C" as the class before the package when a class called "a" is in sight
-            else if (takenPackages.contains(t) || takenPackages.contains(simple)) base = t + "_";
+            else if (takenPackages.contains(t) || roots.contains(simple)) base = t + "_";
             boolean clash = !seen.add(t.toLowerCase(Locale.ROOT));
             if (!clash && base.equals(t)) continue;
             String name = base;
             for (int n = 2; used.contains(name.toLowerCase(Locale.ROOT)) || takenPackages.contains(name); n++) name = base + "_" + n;
             used.add(name.toLowerCase(Locale.ROOT));
             m.classFixes.put(t, name);
+        }
+        for (String n : nested) {
+            int d = n.lastIndexOf('$');
+            String simple = n.substring(d + 1), outer = m.fixClass(n.substring(0, d));
+            boolean within = Arrays.asList(outer.substring(outer.lastIndexOf('/') + 1).split("\\$")).contains(simple); // "A" inside "A"
+            if (simple.isEmpty() || !within && !roots.contains(simple)) continue;
+            String name = outer + "$" + simple + "_";
+            while (nested.contains(name)) name += "_";
+            m.classFixes.put(n, name);
+            m.clearCaches();
         }
     }
 
@@ -570,8 +615,9 @@ public final class DecompileJob {
             Out.ok("Eşleme hazır: " + mappings.label + " (" + mappings.classes.size() + " sınıf, " + mappings.methods.size() + " metot, " + mappings.fields.size() + " alan)");
         } catch (Exception e) {
             mappings = null;
-            mappingInfo = "Başarısız: " + e.getMessage();
-            warn("Eşleme indirilemedi, ham isimlerle devam ediliyor: " + e.getMessage());
+            mappingInfo = "Yok (alınamadı)";
+            mappingProblem = MappingHelp.explain(e, mcVersionUsed != null ? mcVersionUsed : a.mcVersion, ns);
+            warn(mappingProblem);
         }
     }
 
@@ -661,13 +707,16 @@ public final class DecompileJob {
         Out.stage("remap", mappings != null ? "Minecraft isimleri çözülüyor" : "Sınıflar hazırlanıyor");
         int done = 0;
         int idx = 0;
+        namePool(units);
+        for (Unit u : units) compilerNames(u);
+        if (!cfg.renameObfuscated) shadowedPackages(units);
         if (cfg.renameObfuscated) {
-            for (Unit u : units) deobfuscate(u); // decrypted texts give better names, and names reach across archives
+            for (Unit u : units) { deobfuscate(u); compilerNames(u); } // decrypted texts give better names, and names reach across archives
             nameObfuscated(units);
         }
         for (Unit u : units) {
+            if (!cfg.renameObfuscated) { deobfuscate(u); compilerNames(u); }
             JarRemapper remapper = mappings != null ? new JarRemapper(mappings, u.analysis.refmap) : null;
-            if (!cfg.renameObfuscated) deobfuscate(u);
             Path out = tmp.resolve("u" + (idx++) + ".jar");
             try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(out))) {
                 zos.setLevel(1);
@@ -683,8 +732,8 @@ public final class DecompileJob {
                         if (!mapped.equals(cn)) n = mapped + ".class";
                     }
                     byte[] b = e.getValue();
-                    if (mappings != null && mappings.renamed) try {
-                        b = remapper.remap(b); // first: a bridge is only recognised once both methods have one name
+                    if (mappings != null && (mappings.renamed || !mappings.nameless.isEmpty())) try {
+                        b = remapper.remap(b); // first: bridges and access constructors are recognised by their final names
                     } catch (RuntimeException unreadable) { /* tried again below */ }
                     boolean named = b != e.getValue();
                     try {
@@ -734,6 +783,8 @@ public final class DecompileJob {
         }
         System.gc();
         Out.progress("remap", total, total, null);
+        if (enumConstants + namelessClasses > 0)
+            Out.ok("Derleyici izleri: " + enumConstants + " enum sabitine asıl adı geri verildi, " + namelessClasses + " adsız sınıf (enum gövdesi, switch tablosu) ait olduğu sınıfın içine kondu");
         if (pipelineReport.hasActivity()) {
             Out.ok(String.format(Locale.ROOT,
                     "Bytecode Deobfuscation Motoru: ZKM anahtar %d/%d (%d tur), Shadow %d (hata: %d), invokedynamic %d çözüldü (kalan: %d), "
@@ -767,9 +818,32 @@ public final class DecompileJob {
                     + " bölünmüş static başlatıcı birleştirildi, " + deobfStats.branchesFolded + " sabit koşul katlandı, "
                     + deobfStats.deadInsns + " ölü komut silindi");
         if (mappings != null) {
-            if (unmapped.isEmpty()) Out.ok("Tüm Minecraft isimleri çözüldü");
+            if (unmapped.isEmpty()) { if (mcVersionUsed != null) Out.ok("Tüm Minecraft isimleri çözüldü"); }
             else Out.warn(unmapped.size() + " isim eşlenemedi (ör. " + String.join(", ", unmapped.stream().limit(4).toList()) + ")");
         }
+    }
+
+    /** Members are looked up through super types, also those in another archive. */
+    private void namePool(List<Unit> units) {
+        if (mappings == null) mappings = new Mappings("Yok", "intermediary");
+        if (mappings.pool == null) mappings.pool = new HashMap<>();
+        for (Unit u : units) for (Map.Entry<String, byte[]> e : u.jar.entries.entrySet())
+            if (JarContents.isClass(e.getKey()) && !mappings.pool.containsKey(e.getKey().substring(0, e.getKey().length() - 6)))
+                try { ClassInfo c = ClassInfo.read(e.getValue()); mappings.pool.putIfAbsent(c.name, c); } catch (RuntimeException unreadable) { /* written as it is */ }
+    }
+
+    private void shadowedPackages(List<Unit> units) {
+        int n = PackageShadow.fields(units.stream().map(u -> u.jar.entries).toList(), mappings);
+        if (n > 0) Out.info("Paket adıyla karışan " + n + " alan yeniden adlandırıldı (ör. a → a_): Java 'a.b' yazınca paketi değil alanı görür");
+    }
+
+    private int enumConstants, namelessClasses;
+
+    /** What javac and the program itself fix: enum constants are called like their name(), nameless classes have no name. */
+    private void compilerNames(Unit u) {
+        namePool(List.of(u)); // a deobfuscation step may have renamed classes
+        enumConstants += EnumNames.apply(u.jar.entries, mappings);
+        namelessClasses += Nameless.apply(u.jar.entries, mappings);
     }
 
     private void deobfuscate(Unit u) {
@@ -1833,6 +1907,11 @@ public final class DecompileJob {
     private static void zipDir(Path dir, Path zip) throws IOException {
         List<Path> files = new ArrayList<>();
         Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
+                return d.equals(dir.resolve(OutputIndex.DIR)) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                 if (!file.getFileName().toString().equals(OutputIndex.MARKER)) files.add(file);

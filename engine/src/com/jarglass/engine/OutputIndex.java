@@ -146,6 +146,47 @@ final class OutputIndex {
         return l.get(unit);
     }
 
+    /** The mod as the finished output shows it: the same facts as for the jar, with readable names and the files they are in. */
+    static Map<String, Object> modInfo(Path root) throws IOException {
+        JsonObject m = JsonParser.parseString(Files.readString(root.resolve(MARKER))).getAsJsonObject();
+        List<Path> jars = jars(root);
+        Map<String, String> files = new HashMap<>();
+        for (String line : Files.readAllLines(root.resolve(DIR).resolve(SYMBOLS))) if (!line.isEmpty()) {
+            JsonObject c = JsonParser.parseString(line).getAsJsonObject();
+            files.putIfAbsent(c.get("n").getAsString(), c.get("p").getAsString());
+        }
+        List<Map<String, Object>> units = new ArrayList<>();
+        for (int i = 0; i < jars.size(); i++) {
+            JsonObject u = m.getAsJsonArray("units").get(i).getAsJsonObject();
+            Path res = root.resolve(u.get("src").getAsString()).normalize().resolveSibling("resources");
+            if (!res.startsWith(root)) throw new IOException("Geçersiz kaynak yolu");
+            Map<String, byte[]> texts = new TreeMap<>();
+            if (Files.isDirectory(res)) try (var s = Files.walk(res)) {
+                for (Path p : (Iterable<Path>) s.filter(Files::isRegularFile)::iterator) {
+                    String n = slash(res.relativize(p));
+                    if (!n.startsWith("assets/") && !n.startsWith("data/") && Files.size(p) < 4_000_000) texts.put(n, Files.readAllBytes(p));
+                }
+            }
+            List<byte[]> classes = new ArrayList<>();
+            forEachClass(jars.get(i), (n, cr) -> classes.add(cr.b));
+            ModDetails d = ModDetails.of(texts, classes);
+            if (d.isEmpty()) continue;
+            Map<String, String> where = new TreeMap<>();
+            for (ModDetails.Entry e : d.entrypoints) where.put(e.cls(), files.get(e.cls().replace('.', '/')));
+            for (ModDetails.Mixin x : d.mixins) where.put(x.cls(), files.get(x.cls().replace('.', '/')));
+            where.values().removeIf(Objects::isNull);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("label", u.get("label").getAsString());
+            out.put("resources", slash(root.relativize(res)));
+            out.put("details", d);
+            out.put("files", where);
+            units.add(out);
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("units", units);
+        return r;
+    }
+
     static final int MAX_USAGES = 2000;
 
     /**

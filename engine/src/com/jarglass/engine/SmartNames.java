@@ -87,9 +87,12 @@ final class SmartNames {
         }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
 
         for (String f : fieldDesc.keySet()) taken.add(mappings.resolveField(self, f));
+        // "x" or "id" in a class that is otherwise readable is what its author called it
+        long odd = fieldDesc.keySet().stream().filter(f -> ObfNames.shape(f) && !ObfNames.COMMON.contains(f)).count();
+        boolean shrunk = ObfNames.shape(ObfNames.simpleOf(self)) || odd > 0 && odd * 2 >= fieldDesc.size();
         for (Map.Entry<String, String> f : fieldDesc.entrySet()) {
             String current = mappings.resolveField(self, f.getKey());
-            if (!OBFUSCATED.matcher(current).matches()) continue;
+            if (!OBFUSCATED.matcher(current).matches() || !shrunk && ObfNames.COMMON.contains(current)) continue;
             String base = null;
             String label = fromLabel.get(f.getKey());
             // the text given to an enum constant is its real name: name() and valueOf() depend on it

@@ -33,7 +33,7 @@ final class ObfNames {
     private static final Pattern SHORT = Pattern.compile("[A-Za-z]{1,2}\\d?");
     private static final Pattern JUNK = Pattern.compile("[A-Za-z]{1,2}_\\d+|_+\\d*|[Il1]{4,}|[O0oQ]{4,}|Class_\\d{4}|Inner_\\d+");
     /** Short names people really write. */
-    private static final Set<String> COMMON = Set.of("x", "y", "z", "w", "h", "r", "g", "b", "u", "v", "i", "j", "k", "n", "t", "e", "id", "dx", "dy", "dz",
+    static final Set<String> COMMON = Set.of("x", "y", "z", "w", "h", "r", "g", "b", "u", "v", "i", "j", "k", "n", "t", "e", "id", "dx", "dy", "dz",
             "to", "of", "at", "is", "in", "on", "or", "up", "ok", "no", "go", "io", "ui", "db", "ip", "os", "mc", "ms", "ns", "lo", "hi", "pi", "op", "tx", "rx", "x1", "x2",
             "y1", "y2", "z1", "z2", "xy", "x0", "y0", "z0", "ID", "OK", "PI", "UI", "IO", "X", "Y", "Z", "T");
     private static final Set<String> EVERYDAY = Set.of("run", "get", "apply", "accept", "test", "compare", "toString", "equals", "hashCode", "values", "valueOf", "main",
@@ -44,7 +44,7 @@ final class ObfNames {
                 || !Mappings.ident(s).equals(s) && !Mappings.KEYWORDS.contains(s);
     }
 
-    private static boolean shape(String s) { return SHORT.matcher(s).matches() || junk(s); }
+    static boolean shape(String s) { return SHORT.matcher(s).matches() || junk(s); }
 
     // ------------------------------------------------------------------ model
 
@@ -65,8 +65,7 @@ final class ObfNames {
     private static final class F {
         final C owner; final String name, desc; final int access; final Object value;
         String hint, why;
-        String switchOn;    // enum whose ordinals this int[] translates (javac's $SwitchMap$)
-        boolean pinned;
+        boolean pinned, captured;   // captured: stored before super(), so it belongs to the place the class was written in
         F(C owner, FieldNode n) { this.owner = owner; name = n.name; desc = n.desc; access = n.access; value = n.value; }
         boolean isStatic() { return (access & Opcodes.ACC_STATIC) != 0; }
     }
@@ -82,7 +81,7 @@ final class ObfNames {
         final Set<String> strings = new HashSet<>();        // texts shaped like class names: possible reflection
         final Set<String> outsideCalls = new HashSet<>();   // "owner name+desc"
         boolean is(int flag) { return (access & flag) != 0; }
-        C host;             // the class this one was a compiler-made, nameless part of
+        C host;             // the class this one is a nameless part of, see Nameless
         int number;         // ... as "host$number"
         String finalName;
         Set<String> methodNames, fieldNames;                // names in use once naming is done
@@ -210,6 +209,12 @@ final class ObfNames {
             }
         }
 
+        if (n.name.equals("<init>")) for (int i = 1; i < size && !(code.get(i) instanceof MethodInsnNode k && k.name.equals("<init>")); i++)
+            if (code.get(i) instanceof FieldInsnNode f && f.getOpcode() == Opcodes.PUTFIELD && f.owner.equals(c.name) && c.field(f.name) != null && code.get(i - 1) instanceof VarInsnNode v) {
+                if (v.var == 1 && f.desc.startsWith("L") && !f.desc.startsWith("Ljava/")) hint(c, f.name, "outer", "dış sınıfın örneği");
+                else c.field(f.name).captured = true;
+            }
+
         // ---- enum helpers
         String self = "L" + c.name + ";";
         if (c.is(Opcodes.ACC_ENUM) && isStatic && n.desc.equals("()[" + self))
@@ -219,7 +224,7 @@ final class ObfNames {
 
         // ---- texts
         boolean toString = n.name.equals("toString") && args == 0;
-        String label = null, text = null, constant = null, values = null;
+        String label = null, text = null, constant = null;
         List<String> read = new ArrayList<>();
         for (int i = 0; i < size; i++) {
             AbstractInsnNode in = code.get(i);
@@ -235,12 +240,10 @@ final class ObfNames {
             } else if (in instanceof FieldInsnNode f) {
                 if (f.owner.equals(c.name)) {
                     if (toString && f.getOpcode() == Opcodes.GETFIELD) { read.add(f.name); if (label != null) hint(c, f.name, label, "toString metni"); }
-                    if (f.getOpcode() == Opcodes.PUTSTATIC && values != null && f.desc.equals("[I") && c.field(f.name) != null) { c.field(f.name).switchOn = values; values = null; }
                     if (f.getOpcode() == Opcodes.PUTSTATIC && constant != null && f.desc.equals(self)) { hint(c, f.name, constant, "enum sabiti"); constant = null; }
                 } else c.outsideCalls.add(f.owner + " " + f.name);
                 label = null;
             } else if (in instanceof MethodInsnNode k) {
-                if (n.name.equals("<clinit>") && k.desc.equals("()[L" + k.owner + ";") && i + 1 < size && code.get(i + 1).getOpcode() == Opcodes.ARRAYLENGTH) values = k.owner;
                 c.outsideCalls.add(k.owner + " " + k.name + k.desc);
                 if (n.name.equals("<init>") && k.getOpcode() == Opcodes.INVOKESPECIAL && k.name.equals("<init>") && k.owner.equals(c.superName) && c.superLabel == null
                         && text != null && !k.owner.startsWith("java/") && WORDS.matcher(text).matches() && text.length() <= 32) c.superLabel = text;
@@ -312,7 +315,13 @@ final class ObfNames {
         Set<String> texts = new HashSet<>();
         for (C c : pool.values()) { texts.addAll(c.strings); if (SHORT.matcher(c.simple()).matches()) shortClasses++; }
         for (C c : pool.values()) {
-            String now = map.mapClassRaw(c.name), s = simpleOf(now);
+            String now = map.mapClassRaw(c.name), s = simpleOf(now), host = map.nameless.get(c.name);
+            if (host != null && pool.containsKey(host)) {
+                c.host = pool.get(host);
+                c.number = Integer.parseInt(s);
+                if (SHORT.matcher(c.simple()).matches()) obfuscated.add(outermost(c));
+                continue;
+            }
             boolean anonymous = s.isEmpty() || s.chars().allMatch(Character::isDigit);
             c.own = !anonymous && !c.natives && !texts.contains(c.name) && Libraries.match(c.name, Libraries.KNOWN.keySet()) == null
                     && (junk(s) || s.matches("[a-z]{1,2}\\d?") || SHORT.matcher(s).matches() && shortClasses > pool.size() / 5
@@ -343,14 +352,13 @@ final class ObfNames {
         Set<String> packages = new HashSet<>();
         for (C c : pool.values()) {
             for (int i = c.name.lastIndexOf('/'); i > 0; i = c.name.lastIndexOf('/', i - 1)) packages.add(c.name.substring(0, i).toLowerCase(Locale.ROOT));
-            if (!c.own) { c.finalName = map.mapClass(c.name); used.add(c.finalName.toLowerCase(Locale.ROOT)); }
+            if (!c.own && c.host == null) { c.finalName = map.mapClass(c.name); used.add(c.finalName.toLowerCase(Locale.ROOT)); }
         }
         // classes without a package cannot be named from any other package in Java source
         boolean bare = false, packaged = false, keep = false;
         for (C c : pool.values()) if (c.name.indexOf('/') < 0) { bare = true; if (!c.own && c.name.indexOf('$') < 0) keep = true; } else packaged = true;
         String root = bare && packaged && !keep ? "unnamed/" : "";
 
-        nameless();
         sourceFiles();
         for (C c : pool.values()) if (c.own && c.hint == null && c.superLabel != null) {
             String base = simpleOf(map.mapClass(c.superName));
@@ -364,10 +372,10 @@ final class ObfNames {
         Map<C, String> names = new LinkedHashMap<>();
         for (int pass = 0; pass < 2; pass++)
             for (C c : order) {
-                if (!c.own || names.containsKey(c)) continue;
+                if (!c.own && c.host == null || names.containsKey(c)) continue;
                 if (c.host != null) {
                     names.put(c, "");
-                    map.nameless.put(c.name, c.host.name);
+                    if (c.name.startsWith(c.host.name + "$")) continue;
                     result.rows.add(new Row("sınıf", c.name, "", "", "", "derleyicinin ürettiği adsız sınıf"));
                     result.classes++;
                     result.hinted++;
@@ -416,39 +424,6 @@ final class ObfNames {
         if (outer != null) return finalOf(outer, names, root) + "$" + (own != null ? own.substring(own.lastIndexOf('$') + 1) : name.substring(outer.length() + 1));
         if (own != null) return own;
         return name.indexOf('/') < 0 ? root + name : map.mapClassRaw(name);
-    }
-
-    /**
-     * Classes javac makes without a name: the bodies of enum constants, the empty marker of a private constructor's
-     * accessor, the tables of a switch over an enum. Java has no other way to write them, so they go back where they were.
-     */
-    private void nameless() {
-        Map<String, C> markers = new HashMap<>();
-        Map<String, Set<String>> users = new HashMap<>();
-        for (C c : pool.values()) {
-            for (M m : c.methods) if (m.name.equals("<init>") && (m.access & Opcodes.ACC_SYNTHETIC) != 0) {
-                Type[] a = Type.getArgumentTypes(m.desc);
-                C last = a.length == 0 || a[a.length - 1].getSort() != Type.OBJECT ? null : pool.get(a[a.length - 1].getInternalName());
-                if (last != null && last.methods.isEmpty() && last.fields.isEmpty()) markers.put(last.name, c);
-            }
-            for (String s : c.outsideCalls) users.computeIfAbsent(s.substring(0, s.indexOf(' ')), k -> new TreeSet<>()).add(outermost(c));
-        }
-        Map<String, Integer> next = new HashMap<>();
-        for (C c : pool.values()) {
-            if (!c.own || outerOf(c) != null) continue;
-            C sup = c.superName == null ? null : pool.get(c.superName), host = markers.get(c.name);
-            if (sup != null && "java/lang/Enum".equals(sup.superName)) host = sup;
-            else if (host == null && !c.fields.isEmpty() && c.methods.stream().allMatch(m -> m.name.equals("<clinit>")) && c.fields.stream().allMatch(f -> f.switchOn != null)) {
-                Set<String> u = users.getOrDefault(c.name, Set.of());
-                if (u.size() == 1) host = pool.get(u.iterator().next());
-            }
-            if (host == null || host == c || host.host != null) continue;
-            int n = next.getOrDefault(host.name, 0) + 1;
-            while (pool.containsKey(host.name + "$" + n)) n++;
-            next.put(host.name, n);
-            c.host = host;
-            c.number = n;
-        }
     }
 
     private boolean taken(String full, Set<String> used, Set<String> packages, String outer) {
@@ -606,13 +581,13 @@ final class ObfNames {
             for (F f : c.fields) {
                 if (!open.get(f)) continue;
                 String base = f.hint, why = f.why;
-                if (f.switchOn != null) { base = "$SwitchMap$" + map.mapClass(f.switchOn).replace('/', '$'); why = "enum switch tablosu"; }
                 if (base == null && fromMethods.containsKey(f.name)) { base = fromMethods.get(f.name); why = "getter/setter"; }
                 if (base == null && c.is(Opcodes.ACC_ENUM) && f.desc.equals("[L" + c.name + ";") && f.isStatic() && (f.access & Opcodes.ACC_PRIVATE) != 0) { base = "$VALUES"; why = "enum dizisi"; }
                 boolean constant = f.isStatic() && (f.access & Opcodes.ACC_FINAL) != 0;
                 if (base == null && constant && f.value instanceof String s && WORDS.matcher(s).matches() && s.length() > 2 && s.length() <= 30) { base = upper(s); why = "sabitin metni"; }
                 if (base == null) {
                     base = typeName(f.desc);
+                    if (base != null && f.captured) base = "captured" + Character.toUpperCase(base.charAt(0)) + base.substring(1);
                     if (base != null) { why = "alanın türü"; if (constant) base = upper(base); }
                 }
                 if (base != null && (shape(base) && !(f.hint != null) || !Mappings.ident(base).equals(base))) base = null;
@@ -640,8 +615,8 @@ final class ObfNames {
         String d = desc.substring(desc.lastIndexOf('[') + 1);
         if (d.length() == 1 || Set.of("Ljava/lang/Object;", "Ljava/lang/String;", "Ljava/lang/Integer;", "Ljava/lang/Long;", "Ljava/lang/Double;", "Ljava/lang/Float;", "Ljava/lang/Boolean;",
                 "Ljava/lang/Byte;", "Ljava/lang/Short;", "Ljava/lang/Character;", "Ljava/lang/Number;").contains(d)) return null;
-        String s = simpleOf(map.mapClass(d.substring(1, d.length() - 1))).replaceAll("^(?:class_)?\\d+$", "");
-        if (s.isEmpty() || shape(s) || s.length() > 40) return null;
+        String s = simpleOf(map.mapClass(d.substring(1, d.length() - 1))).replaceAll("^(?:class_)?\\d+$|_\\d{3,}$", "");
+        if (s.isEmpty() || shape(s) || s.length() > 40 || Set.of("Class", "Interface", "Enum", "Record", "Annotation").contains(s)) return null;
         String l = lower(s);
         if (array) l += l.endsWith("s") ? "es" : "s";
         return Mappings.ident(l).equals(l) ? l : l + (Mappings.KEYWORDS.contains(l) ? "Value" : "");

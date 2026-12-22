@@ -4,7 +4,10 @@ import org.objectweb.asm.*;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -13,10 +16,18 @@ public final class JarRemapper {
     private final Mappings m;
     private final Map<String, Map<String, String>> refmap;
     private final Remapper remapper;
+    /** {@link Mappings#nameless} under the new names, both ways. */
+    private final Map<String, String> hosts = new HashMap<>();
+    private final Map<String, List<String>> parts = new HashMap<>();
 
     public JarRemapper(Mappings m, Map<String, Map<String, String>> refmap) {
         this.m = m;
         this.refmap = refmap;
+        m.nameless.forEach((in, out) -> {
+            hosts.put(m.mapClass(in), m.mapClass(out));
+            parts.computeIfAbsent(m.mapClass(out), k -> new ArrayList<>()).add(m.mapClass(in));
+        });
+        parts.values().forEach(java.util.Collections::sort);
         this.remapper = new Remapper(Opcodes.ASM9) {
             @Override
             public String map(String internalName) {
@@ -99,12 +110,19 @@ public final class JarRemapper {
         private final Map<String, String> ref;
 
         private final Set<String> listed = new HashSet<>();
-        private String name;
+        private String name, host;
 
         @Override
         public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
             this.name = name;
+            host = hosts.get(name);
             super.visit(version, access, name, signature, superName, interfaces);
+            if (host != null) super.visitOuterClass(host, null, null);
+        }
+
+        @Override
+        public void visitOuterClass(String owner, String method, String descriptor) {
+            if (host == null) super.visitOuterClass(owner, method, descriptor);
         }
 
         @Override
@@ -116,10 +134,8 @@ public final class JarRemapper {
         /** The shrinker threw away which class belonged to which; decompilers go by this table. */
         @Override
         public void visitEnd() {
-            m.nameless.forEach((in, out) -> {
-                String i = m.mapClass(in);
-                if ((i.equals(name) || m.mapClass(out).equals(name)) && !listed.contains(i)) super.visitInnerClass(i, null, null, Opcodes.ACC_STATIC);
-            });
+            if (host != null && !listed.contains(name)) super.visitInnerClass(name, null, null, Opcodes.ACC_STATIC);
+            for (String i : parts.getOrDefault(name, List.of())) if (!listed.contains(i)) super.visitInnerClass(i, null, null, Opcodes.ACC_STATIC);
             super.visitEnd();
         }
 

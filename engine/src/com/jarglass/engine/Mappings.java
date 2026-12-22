@@ -68,7 +68,7 @@ public final class Mappings {
             "false", "null", "var", "record", "yield", "sealed", "permits", "_");
     /** Packages renamed so the source is compilable: case-insensitive clashes, keywords ("ntf/native" -> "ntf/native_"). */
     public final Map<String, String> packageFixes = new ConcurrentHashMap<>();
-    /** Top-level classes (as {@link #mapClassRaw} names them) that need another name to live in a file of their own. */
+    /** Classes (as {@link #mapClassRaw} names them) that need another name: to have a file of their own, or to be told from a package. */
     public final Map<String, String> classFixes = new ConcurrentHashMap<>();
     private final Map<String, String> classFixCache = new ConcurrentHashMap<>();
 
@@ -103,9 +103,9 @@ public final class Mappings {
         String asked = n;
         if (!classFixes.isEmpty()) {
             String whole = classFixes.get(n);
-            int cut = n.indexOf('$', n.lastIndexOf('/') + 2);
-            if (whole != null) n = whole;
-            else if (cut > 0 && (whole = classFixes.get(n.substring(0, cut))) != null) n = whole + n.substring(cut);
+            int first = n.lastIndexOf('/') + 1, cut = n.length();
+            while (whole == null && (cut = n.lastIndexOf('$', cut - 1)) > first) whole = classFixes.get(n.substring(0, cut));
+            if (whole != null) n = whole + n.substring(cut);
         }
         int slash = n.lastIndexOf('/');
         String pkg = slash < 0 ? "" : n.substring(0, slash), simple = n.substring(slash + 1);
