@@ -6,7 +6,17 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
-app.setAppUserModelId('app.jarglass.decompiler');
+// Geliştirme sürümü (electron.exe) aynı kimliği kullanırsa Windows, kurulu uygulamanın simgesini Electron'unkiyle değiştirir
+app.setAppUserModelId('app.jarglass.decompiler' + (app.isPackaged ? '' : '.dev'));
+// İkinci kez açılınca yeni pencere yerine açık olan öne gelir
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.exit(0);
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
 
 const isPackaged = app.isPackaged;
 const root = isPackaged ? process.resourcesPath : path.join(__dirname, '..');
@@ -137,7 +147,7 @@ function createWindow() {
     minHeight: Math.min(420, area.height),
     show: false,
     title: 'JarGlass',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    icon: path.join(__dirname, 'icon.ico'),
     backgroundColor: c.bg,
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#00000000', symbolColor: c.symbol, height: 44 },
@@ -172,6 +182,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!firstInstance) return;
   fs.mkdirSync(cacheDir, { recursive: true });
   // the renderer asks for system audio (loopback) to follow beat/tone of whatever plays; it is analysed, never recorded
   session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
