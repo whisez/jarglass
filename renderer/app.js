@@ -36,8 +36,11 @@ const stateCard = (o, cls = '') => `<div class="state glass ${o.kind || ''} ${cl
 
 /** Motor hatasını "ne oldu / ne yapmalı" ikilisine çevirir. Tanınmayan hata olduğu gibi gösterilir. */
 const ERROR_HELP = [
-  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Diğer programları kapatıp yeniden dene ya da "İç içe JAR\'lar" seçeneğini kapat.'],
-  [/geçerli bir jar|zip yapısı okunamadı|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
+  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Ayarlar\'dan Java belleğini artır, diğer programları kapat ya da "İç içe JAR\'lar" seçeneğini kapat.'],
+  [/boş bellek yok/i, 'Bilgisayarda boş bellek kalmadı', 'Diğer programları kapatıp yeniden dene ya da Ayarlar\'dan Java belleğini azalt.'],
+  [/java çöktü/i, 'Java çöktü', 'Yeniden başlatıldı ama yine çöktü. Tekrarlarsa Ayarlar\'dan Java belleğini değiştirip dene.'],
+  [/motor takıldı/i, 'İş ilerlemiyordu, durduruldu', 'Seçeneklerden koruma çözmeyi ya da "İç içe JAR\'lar"ı kapatıp yeniden dene.'],
+  [/geçerli bir jar|yapısı (?:okunamadı|bozuk)|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
   [/dosya bulunamadı|nosuchfile/i, 'Dosya artık yerinde değil', 'Taşınmış ya da silinmiş olabilir. Dosyayı yeniden seç.'],
   [/java bulunamadı|java başlatılamadı|java 17\+/i, 'Java çalıştırılamadı', 'JarGlass\'ı yeniden kur ya da Java 17 veya üstünü yükle.'],
   [/access is denied|accessdenied|erişim engellendi|eperm|eacces/i, 'Klasöre yazma izni yok', 'Seçeneklerden başka bir çıktı klasörü seç.'],

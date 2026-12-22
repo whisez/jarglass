@@ -142,17 +142,20 @@ final class FlowClean {
      */
     private static boolean removeUncatchableHandlers(MethodNode m, Map<String, ClassNode> classes, Stats stats) {
         if (m.tryCatchBlocks.isEmpty()) return false;
-        boolean any = m.tryCatchBlocks.removeIf(t -> {
-            if (t.type == null || canCatchVmException(t.type, classes)) return false;
-            for (AbstractInsnNode p = t.start; p != null && p != t.end; p = p.getNext()) {
-                int op = p.getOpcode();
-                if (p instanceof MethodInsnNode || op == Opcodes.INVOKEDYNAMIC || op == Opcodes.ATHROW) return false;
-            }
-            stats.fakeHandlers++;
-            return true;
-        });
+        // a compiler splits one try into several ranges; a quiet range of a handler that others can reach is not a fake
+        Set<LabelNode> real = new HashSet<>();
+        for (TryCatchBlockNode t : m.tryCatchBlocks) if (t.type == null || canCatchVmException(t.type, classes) || raises(t)) real.add(t.handler);
+        int before = m.tryCatchBlocks.size();
+        boolean any = m.tryCatchBlocks.removeIf(t -> !real.contains(t.handler));
+        stats.fakeHandlers += before - m.tryCatchBlocks.size();
         if (any) removeUnreachable(m);
         return any;
+    }
+
+    private static boolean raises(TryCatchBlockNode t) {
+        for (AbstractInsnNode p = t.start; p != null && p != t.end; p = p.getNext())
+            if (p instanceof MethodInsnNode || p.getOpcode() == Opcodes.INVOKEDYNAMIC || p.getOpcode() == Opcodes.ATHROW) return true;
+        return false;
     }
 
     private static boolean canCatchVmException(String type, Map<String, ClassNode> classes) {
@@ -457,9 +460,14 @@ final class FlowClean {
      * Deletes what decryption left behind: protector helpers nobody calls any more, pool fields nobody reads, and
      * the parts of static initialisers that only computed those pools.
      */
-    static void strip(Map<String, byte[]> entries, Stats stats) {
+    static void strip(Map<String, byte[]> entries, Stats stats) { strip(entries, null, stats); }
+
+    /** @param touched entries an earlier step rewrote (null for all): only those can hold leftovers */
+    static void strip(Map<String, byte[]> entries, Set<String> touched, Stats stats) {
         Map<String, ClassNode> classes = parse(entries);
         if (classes.isEmpty()) return;
+        Set<ClassNode> eligible = new HashSet<>();
+        for (ClassNode cn : classes.values()) if (touched == null || touched.contains(ENTRY.get(cn))) eligible.add(cn);
         Set<ClassNode> changed = new HashSet<>();
         Set<String> strings = new HashSet<>();          // names possibly used reflectively
         for (ClassNode cn : classes.values())
@@ -474,18 +482,21 @@ final class FlowClean {
                     if (in instanceof LdcInsnNode l && l.cst instanceof String s && s.length() < 64) strings.add(s);
             }
         // leftovers of folded pool reads: "String[] p = pool;" where p is never used again
-        for (ClassNode cn : classes.values())
+        for (ClassNode cn : eligible)
             for (MethodNode m : cn.methods) {
                 boolean poolRead = false;
                 for (AbstractInsnNode in : m.instructions)
                     if (in instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC && f.owner.equals(cn.name) && poolType(f.desc)) { poolRead = true; break; }
                 if (!poolRead || m.instructions.size() > 20_000) continue;
                 try {
+                    int[] before = opcodes(m);
                     deadStores(m);
                     StringDecrypt.cleanPops(m);
-                    changed.add(cn);
+                    if (!Arrays.equals(before, opcodes(m))) changed.add(cn);
                 } catch (Throwable ignored) {}
             }
+        Emulator emu = new Emulator(classes);
+        for (ClassNode cn : eligible) if (dropIdleCalls(cn, emu)) changed.add(cn);
         for (int round = 0; round < 6; round++) {
             boolean again = false;
             Set<String> calledMethods = new HashSet<>(), readFields = new HashSet<>();
@@ -503,13 +514,13 @@ final class FlowClean {
                     }
             for (ClassNode cn : classes.values()) {
                 // unused private static protector helpers
-
-                for (Iterator<MethodNode> it = cn.methods.iterator(); it.hasNext(); ) {
+                if (eligible.contains(cn)) for (Iterator<MethodNode> it = cn.methods.iterator(); it.hasNext(); ) {
                     MethodNode m = it.next();
                     if ((m.access & (Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC)) != (Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC) || m.name.startsWith("<")) continue;
                     if (m.name.startsWith("lambda$") || m.visibleAnnotations != null || m.invisibleAnnotations != null) continue;
                     if (calledMethods.contains(cn.name + "." + m.name + m.desc) || strings.contains(m.name)) continue;
-                    if (!protectorHelper(m)) continue;
+                    boolean orphan = (m.access & Opcodes.ACC_SYNTHETIC) != 0 && m.name.indexOf('$') < 0 && !m.desc.contains("SerializedLambda");
+                    if (!orphan && !protectorHelper(m)) continue;
                     it.remove();
                     stats.methodsRemoved++;
                     changed.add(cn);
@@ -524,14 +535,58 @@ final class FlowClean {
                     if ((f.access & Opcodes.ACC_PRIVATE) == 0 && !itf && f.name.length() > 2) continue;
                     if (readFields.contains(cn.name + "." + f.name) || strings.contains(f.name)) continue;
                     if (f.visibleAnnotations != null || f.invisibleAnnotations != null) continue;
-                    if (!poolType(f.desc)) continue;
+                    if (!poolType(f.desc) || !eligible.contains(cn) && f.name.length() > 2) continue;
                     dead.add(f.name);
                 }
                 if (!dead.isEmpty() && dropFields(cn, dead, stats)) { changed.add(cn); again = true; }
             }
             if (!again) break;
         }
+        for (ClassNode cn : changed) {
+            for (MethodNode m : cn.methods) Opaque.dropIdleJumps(m);
+            cn.methods.removeIf(m -> m.name.equals("<clinit>") && real(m).size() == 1); // only the return
+        }
         write(entries, classes, changed);
+    }
+
+    /**
+     * Decoys: a generated method without arguments that calls nothing and touches no field, whose result is thrown away.
+     * It computes the same thing every time; when the sandbox sees it return normally, calling it means nothing.
+     */
+    private static boolean dropIdleCalls(ClassNode cn, Emulator emu) {
+        Set<String> idle = new HashSet<>();
+        for (MethodNode m : cn.methods) {
+            int want = Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
+            if ((m.access & want) != want || !m.desc.startsWith("()") || m.instructions.size() == 0) continue;
+            boolean closed = true;
+            for (AbstractInsnNode in : m.instructions)
+                closed &= !(in instanceof FieldInsnNode) && !(in instanceof InvokeDynamicInsnNode) && !(in instanceof MethodInsnNode mi && !mi.name.equals("<init>"));
+            if (!closed) continue;
+            try {
+                emu.call(cn.name, m.name, m.desc, new Object[0], null);
+                idle.add(m.name + m.desc);
+            } catch (RuntimeException ignored) {}
+        }
+        if (idle.isEmpty()) return false;
+        boolean any = false;
+        for (MethodNode m : cn.methods)
+            for (AbstractInsnNode in : m.instructions.toArray()) {
+                if (!(in instanceof MethodInsnNode mi) || !mi.owner.equals(cn.name) || !idle.contains(mi.name + mi.desc)) continue;
+                AbstractInsnNode then = after(in);
+                int size = Type.getReturnType(mi.desc).getSize();
+                if (size > 0 && (then == null || then.getOpcode() != (size == 2 ? Opcodes.POP2 : Opcodes.POP))) continue;
+                if (size > 0) m.instructions.remove(then);
+                m.instructions.remove(in);
+                any = true;
+            }
+        return any;
+    }
+
+    private static int[] opcodes(MethodNode m) {
+        int[] r = new int[m.instructions.size()];
+        int n = 0;
+        for (AbstractInsnNode in : m.instructions) r[n++] = in.getOpcode();
+        return r;
     }
 
     private static boolean isMixin(ClassNode cn) {
@@ -623,6 +678,14 @@ final class FlowClean {
      * Deletes maximal blocks of the initialiser that end in a discarded value (a former pool assignment), use only
      * pure operations, are entered only from the top and leave nothing live behind.
      */
+    /** The store that names a caught exception. Unused or not, it is how every compiler starts a catch block. */
+    static boolean catches(MethodNode m, AbstractInsnNode store) {
+        if (store.getOpcode() != Opcodes.ASTORE || m.tryCatchBlocks.isEmpty()) return false;
+        for (AbstractInsnNode p = store.getPrevious(); p != null && p.getOpcode() < 0; p = p.getPrevious())
+            for (TryCatchBlockNode t : m.tryCatchBlocks) if (t.handler == p) return true;
+        return false;
+    }
+
     /** Stores into locals that are dead right after (by liveness) become pops. */
     static void deadStores(MethodNode m) {
         AbstractInsnNode[] insns = m.instructions.toArray();
@@ -640,7 +703,7 @@ final class FlowClean {
             Set<Integer> after = new HashSet<>();
             int op = insns[i].getOpcode();
             if (i + 1 < insns.length) after = live[i + 1];
-            if (after.contains(v.var) || liveInHandlers(m, index, live, i, v.var)) continue;
+            if (after.contains(v.var) || liveInHandlers(m, index, live, i, v.var) || catches(m, v)) continue;
             m.instructions.set(insns[i], new InsnNode(op == Opcodes.LSTORE || op == Opcodes.DSTORE ? Opcodes.POP2 : Opcodes.POP));
         }
     }
@@ -899,6 +962,7 @@ final class FlowClean {
             }
             default -> {
                 if (in instanceof MethodInsnNode mi) {
+                    if (mi.owner.equals("java/lang/Class") && mi.name.equals("getName")) return true;
                     if (!PURE_OWNERS.contains(mi.owner)) return false;
                     return !mi.owner.equals("java/lang/System") || mi.name.equals("arraycopy");
                 }
@@ -928,7 +992,21 @@ final class FlowClean {
         return true;
     }
 
-    private static List<LabelNode> targets(AbstractInsnNode in) {
+    /** The instruction before this one in the same straight run of code. */
+    static AbstractInsnNode prev(AbstractInsnNode in) {
+        AbstractInsnNode p = in.getPrevious();
+        while (p != null && p.getOpcode() < 0) p = p instanceof LabelNode ? null : p.getPrevious();
+        return p;
+    }
+
+    static Integer intConst(AbstractInsnNode in) {
+        int op = in.getOpcode();
+        if (op >= Opcodes.ICONST_M1 && op <= Opcodes.ICONST_5) return op - Opcodes.ICONST_0;
+        if (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) return ((IntInsnNode) in).operand;
+        return op == Opcodes.LDC && ((LdcInsnNode) in).cst instanceof Integer i ? i : null;
+    }
+
+    static List<LabelNode> targets(AbstractInsnNode in) {
         if (in instanceof JumpInsnNode j) return List.of(j.label);
         if (in instanceof TableSwitchInsnNode t) { List<LabelNode> l = new ArrayList<>(t.labels); l.add(t.dflt); return l; }
         if (in instanceof LookupSwitchInsnNode t) { List<LabelNode> l = new ArrayList<>(t.labels); l.add(t.dflt); return l; }

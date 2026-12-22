@@ -69,6 +69,7 @@ final class ReportFiles {
             if (u.saved.isEmpty()) continue;
             int fixed = u.legacyMethods + u.cfrMethods + u.procyonMethods + u.jdMethods;
             reports.add(SourceValidationEngine.validateUnit(u.label, u.saved, u.expected().size(), u.missing.size(), fixed));
+            reports.get(reports.size() - 1).closedVault = totals.closedVaults.stream().anyMatch(v -> v.startsWith(u.label + ": "));
         }
         writeReport();
         writeAiHelpFile();

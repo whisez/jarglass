@@ -144,13 +144,23 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 
 Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 
-## Faz 5: akıllı decompiler zinciri (sürüyor)
+## Faz 5: akıllı decompiler zinciri
 
-- `CompileRepair`: her dosya bellekte javac ile derlenir; hatalı metot önce küçük düzeltmeyle, sonra CFR, Procyon, Vineflower 1.10 ve JD-Core çıktısıyla denenir. Derlenen hiçbir şey çalıştırılmaz.
-- `Twin`: derlenen metot asıl bytecode ile karşılaştırılır (çağrı, sabit, koşul ve akış sırası). Farklıysa eşleşen aday aranır; bulunamazsa kaynağa "dikkat, bu metot asıl bytecode'dan farklı görünüyor" yazılır.
-- Paketteki JRE'ye `jdk.compiler` eklendi (68 → 82 MB).
-- Ölçüm (tek koşu, 2 GB yığın): yeniden derlenen duz 19 → 20/21, modern 11 → 13/19, adsiz 14 → 49/82; aynı davranış duz 105 → 114/116, modern 88 → 87/91, adsiz 114 → 111/116. Süre 10,4 → 34,0 sn.
-- Eksik: birim testleri, tam bench koşusu, hız, modern ve adsiz'daki kalan davranış farkları.
+- `CompileRepair`: her dosya bellekte javac ile derlenir. Hatalı metot önce küçük düzeltmeyle (düşen tür dönüşümü, `super()` sırası), sonra CFR, Procyon, Vineflower 1.10 ve JD-Core çıktısıyla denenir. Derlenen hiçbir şey yüklenmez, çalıştırılmaz.
+- `Twin`: yeniden derlenen metot asıl bytecode ile karşılaştırılır (çağrı, alan, sabit, koşul ve akış sırası). Farklıysa eşleşen aday aranır; bulunamazsa kaynağa "dikkat, bu metot asıl bytecode'dan farklı görünüyor" yazılır. Derlenen ama yanlış iş yapan aday reddedilir.
+- CFR'ın kaybettiği `default: break döngü;` dalı (sonsuz döngü) geri konur; doğru olup olmadığına karşılaştırma karar verir.
+- Hangi metodun hangi motordan, neden alındığı `DECOMPILE_REPORT.md` içinde.
+- Paketteki JRE'ye `jdk.compiler` eklendi (68 → 82 MB). İndirme yok, yerel JDK'dan.
+- 9 yeni birim testi (toplam 59).
+
+| Örnek (tek koşu, 2 GB yığın) | Hatalı metot | Yeniden derlenen | Aynı davranış |
+|---|---|---|---|
+| duz | 2 → 2 / 262 | 19 → 19 / 21 | 105 → 115 / 116 |
+| modern | 13 → 11 / 302 | 11 → 12 / 19 | 88 → 91 / 91 |
+| kotlin | 62 → 55 / 343 | 15 → 20 / 47 | 68 → 68 / 68 |
+| adsiz | 106 → 54 / 341 | 14 → 49 / 82 | 114 → 111 / 116 (kalan fark enum adları, Faz 7) |
+
+**Sınırlar:** Minecraft ya da Kotlin kütüphanesi yanında değilse derleyici o dosyaları ölçemez (fabric örneğinde 19/20, kotlin'de 35/52 dosya); bunlarda seçim eski puanlamayla yapılır. Küçük jar'da işlem 2-3 kat uzadı.
 
 ## Paralel dallar
 

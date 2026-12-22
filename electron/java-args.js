@@ -39,6 +39,9 @@ module.exports = (enginePaths) => {
   // (same bytecode semantics, just compiled less aggressively) and shortens process startup.
   const SHORT_LIVED_COMMANDS = new Set(['analyze', 'inventory', 'bytecode', 'versions', 'mapping', 'scan', 'source-bytecode', 'source-engine', 'usages', 'diff', 'diff-class']);
 
+  /** Java, komut satırını sistemin kod sayfasıyla okur: oradan geçmeyecek dosya ve sınıf adları kodlanarak verilir (Main.argument). */
+  const encoded = (a) => (/^[\x20-\x7e]*$/.test(a) && !a.startsWith('b64:') ? a : 'b64:' + Buffer.from(a, 'utf8').toString('base64'));
+
   function engineArgs(extra, heapOverride, javaBin) {
     const heap = heapOverride || heapArg(extra[0]);
     const flags = [
@@ -74,7 +77,7 @@ module.exports = (enginePaths) => {
       // identically, it is just not further optimized.
       flags.push('-XX:TieredStopAtLevel=1');
     }
-    flags.push('-jar', enginePaths.jar, ...extra);
+    flags.push('-jar', enginePaths.jar, ...extra.map(encoded));
     return flags;
   }
 

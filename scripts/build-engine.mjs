@@ -63,10 +63,23 @@ for (const [r, content] of services) {
 }
 fs.cpSync(classes, fat, { recursive: true });
 
+// A hung decompiler must be stoppable: every loop of theirs gets a check of the interrupt flag (see Interruptible.java).
+const weave = (dir, ...packages) => execFileSync(bin('java'), ['-Dstdout.encoding=UTF-8', '-cp', [classes, ...libs].join(path.delimiter), 'com.jarglass.engine.Interruptible', dir, ...packages], { stdio: 'inherit' });
+weave(fat, 'org/jetbrains/java/decompiler', 'org/benf/cfr', 'com/strobel', 'com/jarglass/engine', '-xcom/jarglass/engine/protect');
+
 const out = path.join(build, 'engine.jar');
 execFileSync(bin('jar'), ['--create', '--file', out, '--main-class', 'com.jarglass.engine.Main', '-C', fat, '.'], { stdio: 'inherit' });
 fs.rmSync(fat, { recursive: true, force: true });
 // Older Vineflower is run in its own JVM as a "donor" for methods the current release fails on.
 const legacy = fs.readdirSync(path.join(engine, 'legacy')).find((f) => f.startsWith('vineflower-') && f.endsWith('.jar'));
-if (legacy) fs.copyFileSync(path.join(engine, 'legacy', legacy), path.join(build, 'vineflower-legacy.jar'));
+if (legacy) {
+  const tmp = path.join(build, 'x-legacy');
+  const to = path.join(build, 'vineflower-legacy.jar');
+  fs.mkdirSync(tmp, { recursive: true });
+  execFileSync(bin('jar'), ['xf', path.join(engine, 'legacy', legacy)], { cwd: tmp });
+  fs.cpSync(path.join(classes, 'com', 'jarglass', 'cancel'), path.join(tmp, 'com', 'jarglass', 'cancel'), { recursive: true });
+  weave(tmp, 'org/jetbrains/java/decompiler');
+  execFileSync(bin('jar'), ['--create', '--file', to, '--manifest', path.join(tmp, 'META-INF', 'MANIFEST.MF'), '-C', tmp, '.'], { stdio: 'inherit' });
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
 console.log('OK →', out, (fs.statSync(out).size / 1048576).toFixed(1) + ' MB', legacy ? '+ ' + legacy : '');

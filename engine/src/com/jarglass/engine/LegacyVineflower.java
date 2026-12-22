@@ -16,7 +16,8 @@ public final class LegacyVineflower {
 
     public static Path locate() {
         try {
-            Path engine = Paths.get(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            java.security.CodeSource from = Main.class.getProtectionDomain().getCodeSource(); // null in the protected build
+            Path engine = from != null ? Paths.get(from.getLocation().toURI()) : Paths.get(System.getProperty("java.class.path"));
             Path p = engine.resolveSibling("vineflower-legacy.jar");
             return Files.isRegularFile(p) ? p : null;
         } catch (Exception e) {
@@ -31,6 +32,7 @@ public final class LegacyVineflower {
     public static Map<String, String> decompile(Path legacyJar, Path fullJar, Collection<String> topLevel, List<Path> libs,
                                                 Path work, int threads, boolean renameVars, long deadline) {
         Map<String, String> out = new HashMap<>();
+        Process p = null;
         try {
             Files.createDirectories(work);
             Path subset = work.resolve("subset.jar");
@@ -41,9 +43,7 @@ public final class LegacyVineflower {
             Files.createDirectories(dest);
             String java = ProcessHandle.current().info().command().orElse("java");
             long maxMb = Math.max(512, Runtime.getRuntime().maxMemory() / (1024 * 1024) / 2);
-            List<String> cmd = new ArrayList<>(List.of(java, "-Xmx" + maxMb + "m", "-XX:+ExitOnOutOfMemoryError",
-                    "-Duser.language=en", "-jar", legacyJar.toString(),
-                    "--log-level=error", "--indent-string=    ", "--thread-count=" + threads, "--include-runtime=current",
+            List<String> cmd = new ArrayList<>(List.of("--log-level=error", "--indent-string=    ", "--thread-count=" + threads, "--include-runtime=current",
                     "--skip-extra-files=1", "--decompile-generics=1", "--remove-synthetic=1", "--remove-bridge=1",
                     "--use-method-parameters=1", "--pattern-matching=1", "--ternary-constant-simplification=1",
                     "--override-annotation=1", "--max-time-per-method=30", "--new-line-separator=1",
@@ -57,15 +57,21 @@ public final class LegacyVineflower {
             for (Path l : libs) cmd.add("-e=" + l);
             cmd.add(subset.toString());
             cmd.add(dest.toString());
-            Process p = new ProcessBuilder(cmd)
+            // a file, because hundreds of nested jars do not fit in a Windows command line
+            Path arguments = Files.write(work.resolve("args.txt"), cmd, StandardCharsets.UTF_8);
+            List<String> start = List.of(java, "-Xmx" + maxMb + "m", "-Xss4m", "-XX:+ExitOnOutOfMemoryError", "-Dfile.encoding=UTF-8",
+                    "-Duser.language=en", "-Djarglass.parent=" + ProcessHandle.current().pid(), "-cp", legacyJar.toString(), "com.jarglass.cancel.LegacyMain",
+                    Base64.getEncoder().encodeToString(arguments.toString().getBytes(StandardCharsets.UTF_8)));
+            p = new ProcessBuilder(start)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
             int expected = topLevel.size();
+            boolean late = false;
             while (!p.waitFor(700, TimeUnit.MILLISECONDS)) {
                 Out.repair(0, countJava(dest), expected, "Vineflower 1.10");
-                if (System.currentTimeMillis() > deadline) {
-                    p.destroyForcibly();
+                if (late = System.currentTimeMillis() > deadline) {
+                    p.destroyForcibly().waitFor(5, TimeUnit.SECONDS); // its files stay locked until it is really gone
                     Out.warn("Vineflower 1.10 süre sınırına ulaştı, üretilen kadarı kullanılıyor");
                     break;
                 }
@@ -79,15 +85,12 @@ public final class LegacyVineflower {
                     } catch (IOException ignored) {}
                 });
             }
-            if (out.isEmpty()) {
-                try {
-                    if (!p.isAlive() && p.exitValue() != 0)
-                        Out.warn("Vineflower 1.10 alt süreci hata ile sonlandı (çıkış kodu " + p.exitValue() + "), üretilen kaynak yok");
-                } catch (IllegalThreadStateException ignored) {}
-            }
+            if (!late && p.exitValue() != 0)
+                Out.warn("Vineflower 1.10 yarıda kaldı (" + (p.exitValue() == 3 ? "bellek yetmedi" : "çıkış kodu " + p.exitValue()) + "), " + (out.isEmpty() ? "üretilen kaynak yok" : "yazdığı " + out.size() + " kaynak kullanılıyor"));
         } catch (Exception e) {
             Out.warn("Vineflower 1.10 çalıştırılamadı: " + e.getMessage());
         } finally {
+            if (p != null) p.destroyForcibly();
             DecompileJob.deleteTree(work);
         }
         return out;

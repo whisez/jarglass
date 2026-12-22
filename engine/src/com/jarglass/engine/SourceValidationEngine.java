@@ -52,6 +52,7 @@ public final class SourceValidationEngine {
         public int classesExpected;
         public int classesMissing;
         public int methodsFixed;     // already recovered by a donor decompiler (legacy+cfr+procyon+jd, counted by the caller)
+        public boolean closedVault;  // the real classes are still encrypted: what was written is only their loader
         public int methodsRemaining; // MethodSplicer.VF_FAIL markers still present after every donor ran
         UnitReport(String label) { this.label = label; }
 
@@ -76,6 +77,7 @@ public final class SourceValidationEngine {
         }
         /** Explainable composite score (0-100): 40% class recovery, 40% method recovery, 20% parse validity. Never 100 unless every component genuinely is. */
         public int score() {
+            if (closedVault) return 0;
             double s = classRecoveryRatio() * 0.4 + methodRecoveryRatio() * 0.4 + syntaxValidRatio() * 0.2;
             return (int) Math.round(Math.max(0, Math.min(1, s)) * 100);
         }

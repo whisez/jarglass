@@ -14,49 +14,100 @@ import java.util.stream.Collectors;
 public final class CfrFallback {
     private CfrFallback() {}
 
+    /** A class that keeps CFR busy for longer than this is given up. */
+    static final int PER_CLASS_SECONDS = 45;
+
+    /** Classes one CFR driver works through one after the other, and when it last finished one. */
+    private static final class Chunk {
+        final List<String> names;
+        volatile long beat;
+        volatile boolean cancelled;
+        java.util.concurrent.Future<?> future;
+        final Map<String, String> out = Collections.synchronizedMap(new LinkedHashMap<>());
+        Chunk(List<String> names) { this.names = names; }
+    }
+
     /**
      * Runs CFR on many classes using several independent drivers in parallel (chunks of classes), reporting
-     * progress as donor #1 and stopping to schedule new chunks after the deadline.
+     * progress as donor #1 and stopping after the deadline. A chunk that hangs is cancelled and its unfinished
+     * classes are tried one by one, so only the class that really hangs is lost.
      */
     public static Map<String, String> decompileParallel(Path jar, Collection<String> internalNames, List<Path> libs,
                                                         int threads, long deadline) {
+        return decompileParallel(internalNames, threads, deadline, PER_CLASS_SECONDS * 1000L, (names, sink) -> decompile(jar, names, libs, sink));
+    }
+
+    interface Driver { void run(Collection<String> names, java.util.function.BiConsumer<String, String> sink); }
+
+    static Map<String, String> decompileParallel(Collection<String> internalNames, int threads, long deadline, long perClassMs, Driver driver) {
         Map<String, String> out = new java.util.concurrent.ConcurrentHashMap<>();
         List<String> names = new ArrayList<>(internalNames);
         if (names.isEmpty()) return out;
-        int chunk = Math.max(8, Math.min(60, names.size() / (threads * 3) + 1));
-        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(1, threads), r -> {
+        int size = Math.max(8, Math.min(60, names.size() / (threads * 3) + 1));
+        // unbounded: a thread that cannot be stopped must not take the place of a working one
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "cfr");
             t.setDaemon(true);
             return t;
         });
-        java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
-        List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
-        for (int i = 0; i < names.size(); i += chunk) {
-            List<String> part = names.subList(i, Math.min(names.size(), i + chunk));
-            futures.add(pool.submit(() -> {
-                if (System.currentTimeMillis() > deadline) return;
-                out.putAll(decompile(jar, part, libs));
-                Out.repair(1, done.addAndGet(part.size()), names.size(), "CFR");
-            }));
-        }
-        for (java.util.concurrent.Future<?> f : futures) {
-            long left = deadline - System.currentTimeMillis();
-            try {
-                f.get(Math.max(1, left), java.util.concurrent.TimeUnit.MILLISECONDS);
-            } catch (java.util.concurrent.TimeoutException te) {
-                Out.warn("CFR süre sınırına ulaştı, kalan sınıflar atlandı");
-                break;
-            } catch (Exception ignored) {
+        Deque<Chunk> waiting = new ArrayDeque<>();
+        for (int i = 0; i < names.size(); i += size) waiting.add(new Chunk(names.subList(i, Math.min(names.size(), i + size))));
+        List<Chunk> running = new ArrayList<>();
+        List<String> given = new ArrayList<>();
+        int done = 0;
+        try {
+            while (!waiting.isEmpty() || !running.isEmpty()) {
+                if (System.currentTimeMillis() > deadline) {
+                    Out.warn("CFR süre sınırına ulaştı, kalan sınıflar atlandı");
+                    break;
+                }
+                while (running.size() < Math.max(1, threads) && !waiting.isEmpty()) {
+                    Chunk c = waiting.poll();
+                    c.beat = System.nanoTime();
+                    c.future = pool.submit(() -> driver.run(c.names, (n, src) -> {
+                        if (c.cancelled) return; // what a cancelled run still writes is not a result
+                        c.out.put(n, src);
+                        c.beat = System.nanoTime();
+                    }));
+                    running.add(c);
+                }
+                Thread.sleep(20);
+                for (Iterator<Chunk> it = running.iterator(); it.hasNext(); ) {
+                    Chunk c = it.next();
+                    if (!c.future.isDone()) {
+                        if ((System.nanoTime() - c.beat) / 1_000_000 < perClassMs) continue;
+                        c.cancelled = true;
+                        c.future.cancel(true);
+                        List<String> left = new ArrayList<>(c.names);
+                        synchronized (c.out) { left.removeIf(n -> c.out.containsKey(n + ".java")); }
+                        if (left.size() == 1) given.add(left.get(0));
+                        else for (String n : left) waiting.addFirst(new Chunk(List.of(n)));
+                        done -= left.size() == 1 ? 0 : left.size();
+                    }
+                    it.remove();
+                    synchronized (c.out) { out.putAll(c.out); }
+                    Out.repair(1, done += c.names.size(), names.size(), "CFR");
+                }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            for (Chunk c : running) { c.cancelled = true; synchronized (c.out) { out.putAll(c.out); } }
+            pool.shutdownNow();
         }
-        pool.shutdownNow();
+        if (!given.isEmpty()) Out.warn("CFR: " + given.size() + " sınıf " + perClassMs / 1000 + " sn içinde bitmedi, atlandı (" + String.join(", ", given.subList(0, Math.min(3, given.size()))) + ")");
         return out;
     }
 
     /** @return entry path (com/foo/Bar.java) -> source */
     public static Map<String, String> decompile(Path jar, Collection<String> internalNames, List<Path> libs) {
         Map<String, String> out = new LinkedHashMap<>();
-        if (internalNames.isEmpty()) return out;
+        decompile(jar, internalNames, libs, out::put);
+        return out;
+    }
+
+    private static void decompile(Path jar, Collection<String> internalNames, List<Path> libs, java.util.function.BiConsumer<String, String> out) {
+        if (internalNames.isEmpty()) return;
         String filter = internalNames.stream()
                 .map(n -> Pattern.quote(n.replace('/', '.')))
                 .collect(Collectors.joining("|", "^(", ")$"));
@@ -93,7 +144,7 @@ public final class CfrFallback {
                         SinkReturns.Decompiled d = (SinkReturns.Decompiled) x;
                         String pkg = d.getPackageName() == null ? "" : d.getPackageName();
                         String path = (pkg.isEmpty() ? "" : pkg.replace('.', '/') + "/") + d.getClassName() + ".java";
-                        out.put(path, d.getJava());
+                        out.accept(path, d.getJava());
                     };
                 }
                 return x -> {};
@@ -103,9 +154,8 @@ public final class CfrFallback {
             CfrDriver driver = new CfrDriver.Builder().withOptions(opts).withOutputSink(sinks).build();
             driver.analyse(List.of(jar.toString()));
         } catch (Throwable t) {
-            Out.warn("CFR çalıştırılamadı: " + t);
+            if (!Thread.currentThread().isInterrupted()) Out.warn("CFR çalıştırılamadı: " + t);
         }
-        return out;
     }
 
     private static final String[][] VF_MARKERS = {

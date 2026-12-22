@@ -40,7 +40,8 @@ public final class DecompileJob {
         public boolean deobfuscate = true;    // static deobfuscation passes (string pools, split initialisers, opaque predicates)
         public String cacheDir;
         public List<String> deobfPasses;      // pass ids in the order to run them; null = all, default order
-        public int stallSeconds = 150;        // a decompiler that shows no progress for this long is abandoned
+        public int stallSeconds = 150;        // a decompiler that shows no progress for this long is stopped
+        public List<String> avoid;            // classes Vineflower was busy with when an earlier attempt crashed or ran out of memory
     }
 
     static final class Unit {
@@ -71,6 +72,7 @@ public final class DecompileJob {
         final Set<String> skipGroups = new HashSet<>();     // library groups not written (context only)
         final Map<String, Integer> skippedLibs = new LinkedHashMap<>();
         Set<String> expectedTop;   // top-level class names after remapping
+        final Set<String> unopened = new HashSet<>(); // nested jars that are kept as files
 
         Set<String> expected() {
             return expectedTop != null ? expectedTop : analysis.topLevelNames;
@@ -101,6 +103,8 @@ public final class DecompileJob {
     private int nestedCount;
     /** Classes that cannot be read at all -> reason. */
     private final Map<String, String> damaged = new TreeMap<>();
+    /** Shared by the jar and everything nested in it. */
+    private final JarContents.Room room = new JarContents.Room();
 
     public DecompileJob(Config cfg) {
         this.cfg = cfg;
@@ -112,7 +116,7 @@ public final class DecompileJob {
         if (!Files.isRegularFile(input)) throw new IOException("Dosya bulunamadı: " + input);
 
         Out.stage("read", "JAR okunuyor");
-        JarContents mainJar = JarContents.read(input);
+        JarContents mainJar = JarContents.read(input, room);
         guard("Ana JAR", mainJar);
         Analyzer.Result analysis = Analyzer.analyze(mainJar, true);
         analysis.path = input.toString();
@@ -131,8 +135,8 @@ public final class DecompileJob {
             List<Unit> units = new ArrayList<>();
             Unit main = newUnit("Ana JAR", null, mainJar, analysis, outRoot.resolve("src/main/java"), outRoot.resolve("src/main/resources"));
             units.add(main);
-            addVersionedUnits(units, main, outRoot);
-            if (cfg.nested) collectNested(units, mainJar, outRoot.resolve("nested"), 1);
+            addVersionedUnits(units, main, outRoot.resolve("src/main"));
+            if (cfg.nested) collectNested(units, main, outRoot.resolve("nested"), 1);
 
             // ---- names
             loadMappings(namingSource(units));
@@ -160,7 +164,14 @@ public final class DecompileJob {
             // ---- CFR rescue
             if (cfg.cfrFallback) {
                 Out.stage("fallback", "Hatalı metotlar onarılıyor (Vineflower 1.10 · CFR · Procyon)");
-                for (Unit u : units) rescue(u, units);
+                for (Unit u : units) {
+                    try {
+                        rescue(u, units);
+                    } catch (Exception | StackOverflowError e) {
+                        warn(u.label + ": onarım yarıda kaldı: " + Main.explain(e));
+                        collectFailures(u);
+                    }
+                }
                 Out.stage("fallback", "Java derleyicisiyle denetleniyor");
                 for (Unit u : units) compileRepair(u, units);
             } else {
@@ -186,7 +197,8 @@ public final class DecompileJob {
             report.written = decompiledCount.get();
             report.resources = resCount;
             report.durationMs = System.currentTimeMillis() - started;
-            report.writeAll();
+            // a report that cannot be written is no reason to throw the sources away
+            report("Rapor", report::writeAll);
 
             String zipPath = null;
             if (cfg.zip) {
@@ -232,9 +244,7 @@ public final class DecompileJob {
                 cmp.merge("unknown", u.compile.unknown, (x, y) -> (Integer) x + (Integer) y);
             }
             if (!cmp.isEmpty()) done.put("compile", cmp);
-            done.put("deobfPasses", totals.passes.values().stream().map(DeobfPasses.Outcome::toMap).toList());
-            done.put("closedVaults", totals.closedVaults);
-            done.put("hiddenCallsLeft", totals.calls.left);
+            done.putAll(totals.toMap());
             if (pipelineReport.hasActivity()) done.put("deobfPipeline", pipelineReport.toMap());
             if (!pipelineReport.securityFindings.isEmpty()) {
                 done.put("securityFindings", pipelineReport.securityFindings.stream().limit(100).map(f -> f.toMap()).toList());
@@ -254,6 +264,14 @@ public final class DecompileJob {
             Out.emit("done", done);
         } finally {
             deleteTree(tmp);
+        }
+    }
+
+    private void report(String what, Watchdog.Work w) {
+        try {
+            w.run();
+        } catch (Exception | StackOverflowError e) {
+            warn(what + " yazılamadı: " + Main.explain(e));
         }
     }
 
@@ -355,7 +373,7 @@ public final class DecompileJob {
         for (String p : packages)
             for (int i = p.length(); i > 0; i = p.lastIndexOf('/', i - 1)) takenPackages.add(p.substring(0, i));
         Set<String> used = new HashSet<>();
-        for (String t : tops) used.add(t.toLowerCase(Locale.ROOT));
+        for (String t : tops) used.add(SafePaths.key(t));
         Set<String> seen = new HashSet<>();
         for (String t : tops) {
             String simple = t.substring(t.lastIndexOf('/') + 1), base = t;
@@ -363,11 +381,11 @@ public final class DecompileJob {
             if (simple.length() > 100) base = t.substring(0, t.length() - simple.length()) + simple.substring(0, 80) + "_" + Integer.toHexString(simple.hashCode());
             else if (!SafePaths.segment(simple).equals(simple) && SafePaths.segment(simple).equals("_" + simple)) base = t + "_";
             else if (takenPackages.contains(t)) base = t + "_";
-            boolean clash = !seen.add(t.toLowerCase(Locale.ROOT));
+            boolean clash = !seen.add(SafePaths.key(t));
             if (!clash && base.equals(t)) continue;
             String name = base;
-            for (int n = 2; used.contains(name.toLowerCase(Locale.ROOT)) || takenPackages.contains(name); n++) name = base + "_" + n;
-            used.add(name.toLowerCase(Locale.ROOT));
+            for (int n = 2; used.contains(SafePaths.key(name)) || takenPackages.contains(name); n++) name = base + "_" + n;
+            used.add(SafePaths.key(name));
             m.classFixes.put(t, name);
         }
     }
@@ -392,20 +410,27 @@ public final class DecompileJob {
     private void guard(String label, JarContents jar) {
         for (String n : jar.notes) warn(label + ": " + n);
         List<String> bad = new ArrayList<>();
-        int newer = 0;
+        int newer = 0, trimmed = 0;
         Set<String> names = new HashSet<>();
         for (Iterator<Map.Entry<String, byte[]>> it = jar.entries.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, byte[]> e = it.next();
             if (!e.getKey().endsWith(".class")) continue;
             byte[] b = ClassGuard.knownVersion(e.getValue());
-            if (b != e.getValue()) { newer++; e.setValue(b); }
+            if (b != e.getValue()) newer++;
+            byte[] readable = ClassGuard.readable(b);
+            if (readable != null) {
+                if (readable != b) trimmed++;
+                e.setValue(readable);
+                names.add(e.getKey());
+                continue;
+            }
             String why = ClassGuard.problem(b);
-            if (why == null) { names.add(e.getKey()); continue; }
             it.remove();
             damaged.put((label.equals("Ana JAR") ? "" : label + "!") + e.getKey(), why);
             bad.add(e.getKey() + " (" + why + ")");
         }
         if (newer > 0) warn(label + ": " + newer + " sınıf bilinenden yeni bir Java sürümüyle derlenmiş; bilinen en yeni sürüm gibi okunuyor");
+        if (trimmed > 0) warn(label + ": " + trimmed + " sınıfın bozuk yan verisi (satır/değişken bilgisi) atıldı, kodu işleniyor");
         if (!bad.isEmpty()) warn(label + ": " + bad.size() + " bozuk sınıf ayrıldı, diğerleri işleniyor (" + String.join(", ", bad.subList(0, Math.min(4, bad.size()))) + (bad.size() > 4 ? ", …" : "") + ")");
         // nested classes whose outer class is missing would be dropped silently
         int orphans = 0;
@@ -420,7 +445,7 @@ public final class DecompileJob {
             try {
                 jar.entries.put(n, ClassGuard.detach(jar.entries.get(n)));
                 orphans++;
-            } catch (RuntimeException ignored) {}
+            } catch (RuntimeException | StackOverflowError ignored) {}
         }
         if (orphans > 0) warn(label + ": dış sınıfı eksik " + orphans + " iç sınıf kendi dosyasına yazılıyor");
     }
@@ -446,7 +471,7 @@ public final class DecompileJob {
             for (Map.Entry<String, String> e : names.entrySet()) if (mappings.ownerFields.putIfAbsent(e.getKey(), e.getValue()) == null) added++;
             mappings.clearCaches();
             if (added > 0) Out.ok("Akıllı isimlendirme: " + added + " karartılmış alana kullanımından isim verildi");
-        } catch (Exception e) {
+        } catch (Exception | StackOverflowError e) {
             warn("Akıllı isimlendirme yapılamadı: " + e.getMessage());
         }
     }
@@ -609,9 +634,9 @@ public final class DecompileJob {
         return u;
     }
 
-    private void addVersionedUnits(List<Unit> units, Unit main, Path outRoot) throws IOException {
-        Map<String, JarContents> byVersion = new TreeMap<>();
-        Pattern p = Pattern.compile("^META-INF/versions/(\\d+)/(.+\\.class)$");
+    /** Classes of a multi-release jar, main or nested: every version gets a source folder of its own. */
+    private void addVersionedUnits(List<Unit> units, Unit main, Path srcRoot) throws IOException {
+        Pattern p = Pattern.compile("^META-INF/versions/(\\d{1,4})/(.+\\.class)$");
         Map<String, Map<String, byte[]>> tmpMap = new TreeMap<>();
         for (Map.Entry<String, byte[]> e : main.jar.entries.entrySet()) {
             Matcher m = p.matcher(e.getKey());
@@ -620,31 +645,39 @@ public final class DecompileJob {
         for (Map.Entry<String, Map<String, byte[]>> v : tmpMap.entrySet()) {
             JarContents jc = JarContents.read("java" + v.getKey(), zipBytes(v.getValue()));
             Analyzer.Result a = Analyzer.analyze(jc, false);
-            byVersion.put(v.getKey(), jc);
-            units.add(newUnit("Java " + v.getKey() + " sürüm sınıfları", "META-INF/versions/" + v.getKey(), jc, a,
-                    outRoot.resolve("src/main/java" + v.getKey()), null));
+            units.add(newUnit((main.archivePath == null ? "" : main.label + " · ") + "Java " + v.getKey() + " sürüm sınıfları", "META-INF/versions/" + v.getKey(), jc, a,
+                    srcRoot.resolve("java" + v.getKey()), null));
         }
     }
 
-    private void collectNested(List<Unit> units, JarContents parent, Path base, int depth) {
-        if (depth > 4) return;
-        for (Map.Entry<String, byte[]> e : parent.entries.entrySet()) {
+    private static final int MAX_DEPTH = 5, MAX_NESTED = 2000;
+    private final Set<String> nestedFolders = new HashSet<>();
+
+    /** Nested jars that are not opened stay in the output as files. */
+    private void collectNested(List<Unit> units, Unit parent, Path base, int depth) {
+        int left = 0;
+        for (Map.Entry<String, byte[]> e : parent.jar.entries.entrySet()) {
             if (!JarContents.isNestedJar(e.getKey())) continue;
+            if (depth > MAX_DEPTH || nestedCount >= MAX_NESTED) { left++; parent.unopened.add(e.getKey()); continue; }
+            nestedCount++;
             String name = e.getKey().substring(e.getKey().lastIndexOf('/') + 1);
             try {
-                if (++nestedCount > 2000) { warn("2000'den fazla iç içe JAR var; gerisi atlandı"); return; }
-                JarContents nj = JarContents.read(name, e.getValue());
+                JarContents nj = JarContents.read(name, e.getValue(), room);
                 guard(name, nj);
                 Analyzer.Result a = Analyzer.analyze(nj, false);
-                String folder = SafePaths.segment(name.replaceAll("(?i)\\.jar$", ""));
+                String folder = SafePaths.segment(name.replaceAll("(?i)(?<=.)\\.jar$", ""));
                 Path root = base.resolve(folder);
+                for (int n = 2; !nestedFolders.add(SafePaths.key(root.toString())); n++) root = base.resolve(folder + "-" + n); // same file name in two folders
                 Unit u = newUnit(name, e.getKey(), nj, a, root.resolve("src/main/java"), root.resolve("src/main/resources"));
                 units.add(u);
-                collectNested(units, nj, root.resolve("nested"), depth + 1);
+                addVersionedUnits(units, u, root.resolve("src/main"));
+                collectNested(units, u, root.resolve("nested"), depth + 1);
             } catch (Exception ex) {
-                warn("İç içe JAR açılamadı: " + name + " (" + ex.getMessage() + ")");
+                parent.unopened.add(e.getKey());
+                warn("İç içe JAR açılamadı, dosya olarak bırakıldı: " + name + " (" + ex.getMessage() + ")");
             }
         }
+        if (left > 0) warn(parent.label + ": " + left + " iç içe JAR açılmadan dosya olarak bırakıldı (" + (depth > MAX_DEPTH ? "en çok " + MAX_DEPTH + " kat açılır" : "en çok " + MAX_NESTED + " JAR açılır") + ")");
     }
 
     // ------------------------------------------------------------------ remap
@@ -662,7 +695,7 @@ public final class DecompileJob {
                     totals.closedVaults.add(u.label + ": " + vault);
                     warn(u.label + ": asıl sınıflar şifreli bir kasanın içinde (" + vault + ") ve açılamadı. Anahtar koruma kodu çalışınca oluşuyor; JarGlass jar kodunu çalıştırmaz. Çıktıda yalnız açıcı sınıflar var");
                 }
-                Map<String, String> classRenames = DeobfPasses.run(u.jar.entries, cfg.deobfPasses, totals);
+                Map<String, String> classRenames = deobfuscate(u);
                 if (!classRenames.isEmpty()) {
                     Set<String> updatedTop = new LinkedHashSet<>();
                     for (String n : u.analysis.topLevelNames) updatedTop.add(classRenames.getOrDefault(n, n));
@@ -769,6 +802,27 @@ public final class DecompileJob {
         }
     }
 
+    /** The passes work on a copy: when one of them never ends, the classes are used as they were. */
+    private Map<String, String> deobfuscate(Unit u) throws IOException {
+        Map<String, byte[]> copy = new LinkedHashMap<>(u.jar.entries);
+        Map<String, String> renames = new LinkedHashMap<>();
+        try {
+            Watchdog.run("deobf", stallMs() + u.classes * 50L, new Watchdog.Activity() {
+                @Override long pulse() { return Out.events(); }
+            }, () -> renames.putAll(DeobfPasses.run(copy, cfg.deobfPasses, totals)));
+        } catch (Watchdog.Failed e) {
+            warn(u.label + ": koruma çözme adımları bırakıldı, sınıflar olduğu gibi işleniyor (" + Out.currentStage() + ": " + e.getMessage() + ")");
+            return Map.of();
+        } catch (InterruptedException e) {
+            throw new java.io.InterruptedIOException();
+        }
+        u.jar.entries.clear();
+        u.jar.entries.putAll(copy);
+        return renames;
+    }
+
+    private long stallMs() { return Math.max(3, cfg.stallSeconds) * 1000L; }
+
     private void markLibraries(Unit u) {
         Set<String> prefixes = Libraries.skippable(u.analysis.ownEntries);
         for (String g : u.allGroups) {
@@ -852,42 +906,21 @@ public final class DecompileJob {
         Path work = tmp.resolve("dec-" + Integer.toHexString(System.identityHashCode(u)));
         try {
             Files.createDirectories(u.srcDir);
-            Set<String> renameSet = new HashSet<>(u.noLvtGroups);
-            renameSet.removeAll(u.skipGroups);
-            Set<String> plainSet = new HashSet<>(u.allGroups);
-            plainSet.removeAll(u.noLvtGroups);
-            plainSet.removeAll(u.skipGroups);
-            if (!u.skipGroups.isEmpty()) {
-                if (!renameSet.isEmpty())
-                    Out.info(u.label + ": " + renameSet.size() + " sınıfta yerel isim yok → akıllı isimlendirme, " + plainSet.size() + " sınıf orijinal isimlerle");
-                Path a = work.resolve("own-plain.jar"), actx = work.resolve("own-plain-ctx.jar");
-                if (!plainSet.isEmpty() && JarSubset.split(u.remappedJar, plainSet, a, actx) > 0)
-                    runVineflower(a, with(libs, actx), null, new Saver(u, true), new Logger(u.label, true));
-                Path bj = work.resolve("own-tiny.jar"), bctx = work.resolve("own-tiny-ctx.jar");
-                if (!renameSet.isEmpty() && JarSubset.split(u.remappedJar, renameSet, bj, bctx) > 0)
-                    runVineflower(bj, with(libs, bctx), "tiny", new Saver(u, true), new Logger(u.label, true));
-            } else if (u.noLvtGroups.isEmpty()) {
-                runVineflower(u.remappedJar, libs, null, new Saver(u, true), new Logger(u.label, true));
-            } else if (u.lvtGroups.isEmpty()) {
-                Out.info(u.label + ": yerel değişken isimleri yok → türlerden akıllı isimlendirme");
-                runVineflower(u.remappedJar, libs, "tiny", new Saver(u, true), new Logger(u.label, true));
-            } else {
-                // mixed jar (e.g. obfuscated client + bundled libraries): classes that still carry their real local
-                // variable names keep them, only the stripped ones get type-derived names
-                Out.info(u.label + ": " + u.noLvtGroups.size() + " sınıfta yerel isim yok → akıllı isimlendirme, "
-                        + (u.allGroups.size() - u.noLvtGroups.size()) + " sınıf orijinal isimlerle");
-                Set<String> keepNames = new HashSet<>(u.allGroups);
-                keepNames.removeAll(u.noLvtGroups);
-                Path a = work.resolve("lvt.jar"), actx = work.resolve("lvt-ctx.jar");
-                if (JarSubset.split(u.remappedJar, keepNames, a, actx) > 0)
-                    runVineflower(a, with(libs, actx), null, new Saver(u, true), new Logger(u.label, true));
-                Path bj = work.resolve("nolvt.jar"), bctx = work.resolve("nolvt-ctx.jar");
-                if (JarSubset.split(u.remappedJar, u.noLvtGroups, bj, bctx) > 0)
-                    runVineflower(bj, with(libs, bctx), "tiny", new Saver(u, true), new Logger(u.label, true));
+            Set<String> plain = new TreeSet<>(u.allGroups), rename = new TreeSet<>(u.noLvtGroups);
+            for (Set<String> set : List.of(plain, rename)) {
+                set.removeAll(u.skipGroups);
+                if (cfg.avoid != null) cfg.avoid.forEach(set::remove);
             }
-        } catch (Throwable t) {
-            warn("Vineflower " + u.label + " üzerinde durdu: " + reason(t));
-            isolate(u, libs, work);
+            plain.removeAll(u.noLvtGroups);
+            // mixed jar (e.g. obfuscated client + bundled libraries): classes that still carry their real local
+            // variable names keep them, only the stripped ones get type-derived names
+            if (!rename.isEmpty())
+                Out.info(u.label + ": " + (plain.isEmpty() ? "yerel değişken isimleri yok → türlerden akıllı isimlendirme"
+                        : rename.size() + " sınıfta yerel isim yok → akıllı isimlendirme, " + plain.size() + " sınıf orijinal isimlerle"));
+            decompileGroups(u, libs, work.resolve("plain"), plain, null);
+            decompileGroups(u, libs, work.resolve("names"), rename, "tiny");
+        } catch (Exception e) {
+            warn("Vineflower " + u.label + " üzerinde durdu: " + Main.explain(e));
         }
         // Vineflower's "tiny" variable renamer throws on parameters it cannot type and the whole method is lost.
         // Those classes are decompiled again with the robust "jad" naming.
@@ -898,42 +931,40 @@ public final class DecompileJob {
             try {
                 Path subset = work.resolve("redo.jar"), context = work.resolve("redo-ctx.jar");
                 if (JarSubset.split(u.remappedJar, redo, subset, context) > 0)
-                    runVineflower(subset, with(libs, context), "jad", new Saver(u, false), new Logger(u.label, false));
-            } catch (Throwable t) {
-                warn("Yeniden isimlendirme geçişi başarısız: " + t);
+                    runVineflower(subset, with(libs, context), "jad", new Saver(u, false), new Logger(u.label, false), stallMs());
+            } catch (Exception e) {
+                warn("Yeniden isimlendirme geçişi başarısız: " + Main.explain(e));
             }
         }
         System.gc();
         decompileProgress(null);
     }
 
-    private static String reason(Throwable t) {
-        return t instanceof StackOverflowError ? "iç içe geçmiş kod yığını taşırdı" : t instanceof java.util.concurrent.TimeoutException ? t.getMessage() : t.toString();
-    }
-
-    /** One class stopped the whole run: the classes that are still missing are tried in ever smaller groups, so only the culprit is lost. */
-    private void isolate(Unit u, List<File> libs, Path work) {
-        List<String> left = new ArrayList<>();
-        for (String g : u.allGroups) if (!u.skipGroups.contains(g) && !u.saved.containsKey(g)) left.add(g);
-        if (left.isEmpty()) return;
-        Collections.sort(left);
-        Out.info(u.label + ": yazılamayan " + left.size() + " sınıf küçük gruplar halinde yeniden deneniyor");
-        Deque<List<String>> todo = new ArrayDeque<>();
-        todo.add(left);
-        long deadline = System.currentTimeMillis() + 60_000L + left.size() * 400L;
-        for (int run = 0; !todo.isEmpty() && run < 60 && System.currentTimeMillis() < deadline; run++) {
-            List<String> part = todo.poll();
-            try {
-                Path subset = work.resolve("part" + run + ".jar"), context = work.resolve("part" + run + "-ctx.jar");
-                if (JarSubset.split(u.remappedJar, part, subset, context) > 0)
-                    runVineflower(subset, with(libs, context), u.noLvtGroups.isEmpty() ? null : "tiny", new Saver(u, true), new Logger(u.label, false));
-            } catch (Throwable t) {
-                part = part.stream().filter(n -> !u.saved.containsKey(n)).toList();
-                if (part.size() < 2) { if (!part.isEmpty()) warn("Vineflower şu sınıfta takıldı: " + part.get(0) + " (" + reason(t) + ")"); continue; }
-                todo.add(part.subList(0, part.size() / 2));
-                todo.add(part.subList(part.size() / 2, part.size()));
+    /** Vineflower over the given classes; when it fails, only the class at fault is left to the other decompilers. */
+    private void decompileGroups(Unit u, List<File> libs, Path work, Set<String> groups, String renamer) throws InterruptedException {
+        if (groups.isEmpty()) return;
+        boolean whole = groups.size() == u.allGroups.size();
+        AtomicInteger runs = new AtomicInteger();
+        Map<String, String> lost = Isolator.run(groups, u.saved::containsKey, (part, again) -> {
+            Path input = u.remappedJar;
+            List<File> context = libs;
+            if (again || !whole) {
+                Path subset = work.resolve(runs.incrementAndGet() + ".jar"), rest = work.resolve(runs.get() + "-ctx.jar");
+                try {
+                    if (JarSubset.split(u.remappedJar, part, subset, rest) == 0) return;
+                } catch (IOException e) {
+                    throw new Watchdog.Failed(e.toString(), e, List.of(), false);
+                }
+                input = subset;
+                context = with(libs, rest);
             }
-        }
+            runVineflower(input, context, renamer, new Saver(u, true), new Logger(u.label, !again), again ? Math.min(45_000, stallMs()) : stallMs());
+        }, f -> {
+            warn("Vineflower " + u.label + " üzerinde durdu: " + f.getMessage());
+            Out.info(u.label + ": yazılamayan sınıflar ayrı ayrı yeniden deneniyor");
+        }, 60_000L + groups.size() * 400L);
+        if (!lost.isEmpty()) warn(u.label + ": Vineflower " + lost.size() + " sınıfı çözemedi, diğer decompiler'lara bırakıldı ("
+                + String.join(", ", lost.entrySet().stream().limit(4).map(e -> e.getKey() + ": " + e.getValue()).toList()) + (lost.size() > 4 ? ", …" : "") + ")");
     }
 
     private static List<File> with(List<File> libs, Path extra) {
@@ -942,36 +973,17 @@ public final class DecompileJob {
         return l;
     }
 
-    /** Last sign of life of the running Vineflower. */
-    private volatile long lastActivity;
+    interface Engine { void decompile(Path input, List<File> libs, String renamer, IResultSaver saver, IFernflowerLogger logger); }
+    /** Replaced in tests by one that hangs or fails. */
+    Engine engine = this::vineflower;
 
     /**
-     * Runs Vineflower on a thread of its own and lets go of it when it shows no sign of life for too long: its own
-     * per-method limit only works between two steps, a loop inside one step would otherwise hold the job forever.
+     * Vineflower's own per-method limit does not cover its other steps, so the run as a whole is watched: a loop in
+     * one of them would otherwise hold the job forever.
      */
-    private void runVineflower(Path input, List<File> libs, String renamer, Saver saver, IFernflowerLogger logger) throws Exception {
-        Throwable[] failure = new Throwable[1];
-        Thread t = new Thread(null, () -> {
-            try {
-                vineflower(input, libs, renamer, saver, logger);
-            } catch (Throwable e) {
-                failure[0] = e;
-            }
-        }, "vineflower", 256L << 20);
-        t.setDaemon(true);
-        lastActivity = System.currentTimeMillis();
-        t.start();
-        long limit = Math.max(20, cfg.stallSeconds) * 1000L;
-        while (true) {
-            t.join(400);
-            if (!t.isAlive()) break;
-            if (System.currentTimeMillis() - lastActivity < limit) continue;
-            saver.closed = true; // whatever it still writes no longer counts
-            t.interrupt();
-            throw new java.util.concurrent.TimeoutException(limit / 1000 + " sn boyunca ilerleme olmadı, bırakıldı");
-        }
-        if (failure[0] instanceof Exception e) throw e;
-        if (failure[0] instanceof Error e) throw e;
+    private void runVineflower(Path input, List<File> libs, String renamer, Saver saver, Logger logger, long limitMs) throws Watchdog.Failed, InterruptedException {
+        Watchdog.Activity act = saver.activity = logger.activity = new Watchdog.Activity();
+        Watchdog.run("vineflower", limitMs, act, () -> engine.decompile(input, libs, renamer, saver, logger));
     }
 
     private void vineflower(Path input, List<File> libs, String renamer, IResultSaver saver, IFernflowerLogger logger) {
@@ -1048,7 +1060,7 @@ public final class DecompileJob {
     private final class Saver implements IResultSaver {
         private final Unit u;
         private final boolean count;
-        volatile boolean closed;
+        Watchdog.Activity activity;
 
         Saver(Unit u, boolean count) {
             this.u = u;
@@ -1056,8 +1068,8 @@ public final class DecompileJob {
         }
 
         private void write(String qualifiedName, String entryName, String content) {
-            lastActivity = System.currentTimeMillis();
-            if (content == null || closed) return;
+            activity.beat();
+            if (content == null || activity.cancelled) return;
             String rel = entryName;
             if (rel == null || rel.isEmpty()) rel = qualifiedName + ".java";
             if (rel.endsWith(".class")) rel = rel.substring(0, rel.length() - 6) + ".java";
@@ -1097,22 +1109,25 @@ public final class DecompileJob {
     private final class Logger extends IFernflowerLogger {
         private final String label;
         private final boolean count;
+        Watchdog.Activity activity;
 
         Logger(String label, boolean count) {
             this.label = label;
             this.count = count;
         }
 
-        // called once per class while Vineflower is still analysing (before anything is written)
-        @Override public void startMethod(String name) { lastActivity = System.currentTimeMillis(); }
-        @Override public void startReadingClass(String name) { lastActivity = System.currentTimeMillis(); }
-        @Override public void startProcessingClass(String name) { lastActivity = System.currentTimeMillis(); }
-        @Override public void startWriteClass(String name) { lastActivity = System.currentTimeMillis(); }
+        @Override public void startMethod(String name) { activity.beat(); }
+        @Override public void startReadingClass(String name) { activity.beat(); }
+        @Override public void startProcessingClass(String name) { activity.enter(name); }
+        @Override public void endProcessingClass() { activity.leave(); }
+        @Override public void startWriteClass(String name) { activity.enter(name); }
+        @Override public void endWriteClass() { activity.leave(); }
 
+        // called once per class while Vineflower is still analysing (before anything is written)
         @Override
         public void startClass(String className) {
-            lastActivity = System.currentTimeMillis();
-            if (count) {
+            activity.beat();
+            if (count && !activity.cancelled) {
                 processedCount.incrementAndGet();
                 decompileProgress(className);
             }
@@ -1121,12 +1136,12 @@ public final class DecompileJob {
         // Decompiler-internal diagnostics go to the report only; failed methods are repaired and summarised later.
         @Override
         public void writeMessage(String message, Severity severity) {
-            if (severity == Severity.WARN || severity == Severity.ERROR) warnings.add("[" + label + "] " + message);
+            if (!activity.cancelled && (severity == Severity.WARN || severity == Severity.ERROR)) warnings.add("[" + label + "] " + message);
         }
 
         @Override
         public void writeMessage(String message, Severity severity, Throwable t) {
-            if (severity == Severity.WARN || severity == Severity.ERROR)
+            if (!activity.cancelled && (severity == Severity.WARN || severity == Severity.ERROR))
                 warnings.add("[" + label + "] " + message + (t != null ? " — " + t : ""));
         }
     }
@@ -1410,7 +1425,7 @@ public final class DecompileJob {
             u.saved.put(name, p);
             if (isNew) decompiledCount.incrementAndGet();
             return true;
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             warn("Yazılamadı: " + name + " (" + e.getMessage() + ")");
             return false;
         }
@@ -1426,7 +1441,7 @@ public final class DecompileJob {
         for (Map.Entry<String, byte[]> e : u.jar.entries.entrySet()) {
             String n = e.getKey();
             if (n.endsWith(".class")) continue;
-            if (cfg.nested && JarContents.isNestedJar(n)) continue;
+            if (cfg.nested && JarContents.isNestedJar(n) && !u.unopened.contains(n)) continue;
             items.add(e);
         }
         int i = 0;
