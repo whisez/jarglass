@@ -17,6 +17,7 @@ public final class Analyzer {
 
     public static final class Nested {
         public String name, path, modId, modName, version, loader;
+        public ModDetails details;
         public long size;
         public int classes;
     }
@@ -40,6 +41,8 @@ public final class Analyzer {
         public int javaMajor;
         public String javaVersion;
         public String icon;
+        public String nestedNamespace;                           // naming scheme found only in nested jars
+        public ModDetails details;
         public List<String> topPackages = new ArrayList<>();
         public List<String> ownEntries = new ArrayList<>();      // entrypoints / mixin packages / @Mod classes
         public int libraryClasses;                               // classes of well-known bundled libraries
@@ -64,6 +67,7 @@ public final class Analyzer {
         int inter = 0, srg = 0, legacy = 0, mcRefs = 0, shortNames = 0;
         Map<String, Integer> pkgCount = new HashMap<>();
         Set<String> seenTokens = new HashSet<>();
+        boolean interClass = false;
         for (Map.Entry<String, byte[]> en : e.entrySet()) {
             String n = en.getKey();
             if (n.startsWith("META-INF/versions/")) {
@@ -99,7 +103,7 @@ public final class Analyzer {
                 if (u.contains("net/minecraft/")) {
                     mcRefs++;
                     Matcher m = P_INTER_CLASS.matcher(u);
-                    while (m.find()) if (seenTokens.add(m.group())) inter++;
+                    while (m.find()) { interClass = true; if (seenTokens.add(m.group())) inter++; }
                 }
                 if (u.length() < 32 && u.indexOf('_') > 0) {
                     if (P_INTER_MEMBER.matcher(u).matches()) { if (seenTokens.add(u)) inter++; }
@@ -124,11 +128,13 @@ public final class Analyzer {
         r.nsHits.put("mcp", legacy);
         r.nsHits.put("minecraftRefs", mcRefs);
 
-        if (mcRefs > 0 && inter >= 2 && inter >= srg && inter >= legacy) {
+        // these tokens cannot be anything else, one is enough; "field_12" alone could be somebody's own name
+        int sure = interClass ? 1 : 2;
+        if (mcRefs > 0 && inter >= sure && inter >= srg && inter >= legacy) {
             r.namespace = "intermediary"; r.namespaceLabel = "Intermediary (Fabric/Quilt)";
-        } else if (mcRefs > 0 && srg >= 2 && srg >= legacy) {
+        } else if (mcRefs > 0 && srg >= 1 && srg >= legacy) {
             r.namespace = "srg"; r.namespaceLabel = "SRG (Forge 1.17+)";
-        } else if (mcRefs > 0 && legacy >= 2) {
+        } else if (mcRefs > 0 && legacy >= 1) {
             r.namespace = "mcp"; r.namespaceLabel = "Searge (Eski Forge)";
         } else if (mcRefs > 0) {
             r.namespace = "named"; r.namespaceLabel = "Okunabilir (Mojang)";
@@ -144,6 +150,7 @@ public final class Analyzer {
             if ("true".equalsIgnoreCase(mf.getMainAttributes().getValue("Multi-Release"))) r.multiRelease = true;
         }
 
+        r.details = ModDetails.of(e, () -> e.entrySet().stream().filter(x -> JarContents.isClass(x.getKey())).map(Map.Entry::getValue).iterator());
         String iconPath = null;
         if (e.containsKey("fabric.mod.json")) iconPath = readFabric(r, e.get("fabric.mod.json"));
         else if (e.containsKey("quilt.mod.json")) iconPath = readQuilt(r, e.get("quilt.mod.json"));
@@ -154,9 +161,19 @@ public final class Analyzer {
         else if (e.containsKey("plugin.yml")) readPluginYml(r, e.get("plugin.yml"), "bukkit", "Bukkit/Spigot Eklentisi");
         else if (e.containsKey("bungee.yml")) readPluginYml(r, e.get("bungee.yml"), "bungee", "BungeeCord Eklentisi");
         else if (e.containsKey("velocity-plugin.json")) readVelocity(r, e.get("velocity-plugin.json"));
-        else if (r.mixinClasses > 0 || r.namespace.equals("intermediary") || r.namespace.equals("srg") || r.namespace.equals("mcp")) {
+        else if (r.details.modId != null) {
+            r.loader = "legacyforge"; r.loaderLabel = "Forge (Eski)";
+        } else if (r.mixinClasses > 0 || r.namespace.equals("intermediary") || r.namespace.equals("srg") || r.namespace.equals("mcp")) {
             r.loader = "minecraft"; r.loaderLabel = "Minecraft Modu";
         }
+        if (r.loader.equals("legacyforge")) { // mcmod.info is optional and often a template
+            ModDetails d = r.details;
+            if (r.modId == null) r.modId = d.modId;
+            if (r.modName == null) r.modName = d.modName;
+            if (d.modVersion != null && (r.modVersion == null || r.modVersion.contains("${"))) r.modVersion = d.modVersion;
+            if (d.minecraft != null && (r.mcVersionRaw == null || !P_VERSION.matcher(r.mcVersionRaw).find())) r.mcVersionRaw = d.minecraft;
+        }
+        for (ModDetails.Entry p : r.details.entrypoints) r.ownEntries.add(p.cls().replace('.', '/'));
         if (r.modVersion != null && r.modVersion.contains("${") && mf != null) {
             String iv = mf.getMainAttributes().getValue("Implementation-Version");
             if (iv != null) r.modVersion = iv;
@@ -258,7 +275,11 @@ public final class Analyzer {
                     n.modName = nr.modName;
                     n.version = nr.modVersion;
                     n.loader = nr.loader;
-                    if (r.namespace.equals("none") && !nr.namespace.equals("none") && !r.namespaceLabel.contains("iç içe"))
+                    if (nr.details != null && !nr.details.isEmpty()) n.details = nr.details;
+                    if ((r.namespace.equals("none") || r.namespace.equals("named")) && !nr.namespace.equals("none") && !nr.namespace.equals("named") && r.nestedNamespace == null) {
+                        r.nestedNamespace = nr.namespace;
+                        r.namespaceLabel = nr.namespaceLabel + " — iç içe JAR'larda";
+                    } else if (r.namespace.equals("none") && !nr.namespace.equals("none") && !r.namespaceLabel.contains("iç içe"))
                         r.namespaceLabel = nr.namespaceLabel + " — iç içe JAR'larda";
                 } catch (Exception ex) {
                     n.classes = 0;
@@ -450,7 +471,7 @@ public final class Analyzer {
         return logo;
     }
 
-    private static String stripComment(String l) {
+    static String stripComment(String l) {
         boolean inStr = false; char q = 0;
         for (int i = 0; i < l.length(); i++) {
             char c = l.charAt(i);
@@ -461,7 +482,7 @@ public final class Analyzer {
         return l;
     }
 
-    private static String unquote(String v) {
+    static String unquote(String v) {
         v = v.trim();
         if (v.length() >= 2 && (v.startsWith("\"") && v.endsWith("\"") || v.startsWith("'") && v.endsWith("'")))
             return v.substring(1, v.length() - 1);

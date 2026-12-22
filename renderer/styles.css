@@ -453,6 +453,17 @@ kbd { font: var(--fs-xs) var(--mono); padding: 2px 7px; border-radius: 6px; bord
 .bc-title { flex: 1; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bc-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(180px, 28%) minmax(0, 1fr); }
 .bc-body > .state { grid-column: 1 / -1; }
+.mi-modal { width: min(720px, 92vw); height: auto; max-height: 82vh; }
+.mi-body { padding: var(--s3) 18px 18px; overflow: auto; font-size: var(--fs-s); }
+.mi-body form { display: grid; gap: var(--s3); }
+.mi { margin-top: var(--s2); font-size: var(--fs-s); }
+.mi summary { cursor: pointer; padding: 5px 0; }
+.mi ul { list-style: none; margin: 0; padding: 0 0 0 14px; max-height: 260px; overflow: auto; }
+.mi li { padding: 4px 6px; border-radius: 7px; overflow-wrap: anywhere; }
+.mi li b { font-weight: 500; }
+.mi li span { display: block; color: var(--text-3); font-size: 11px; }
+.mi .mi-go { cursor: pointer; }
+.mi .mi-go:hover, .mi .mi-go:focus-visible { background: var(--raise); }
 .bc-members { overflow: auto; border-right: 1px solid var(--line); padding: var(--s2); font-size: var(--fs-s); }
 .bc-members h5 { margin: 10px var(--s2) var(--s1); font-size: var(--fs-xs); color: var(--text-3); }
 .bc-member { display: flex; gap: 6px; align-items: baseline; padding: 5px var(--s2); border-radius: 7px; cursor: pointer; color: var(--text-2); }

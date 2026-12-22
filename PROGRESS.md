@@ -181,6 +181,16 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 - Temiz jar'larda (duz, gson, kotlin) hiçbir sınıf değişmiyor. 23 yeni birim testi.
 - Sınırlar: yalnız Radon VM çözülür. Şifreli kasa açılamaz, çünkü jar kodu çalıştırılmaz. korumali'de 3 sınıf hâlâ derlenmiyor. Reflection adımı yalnız üretilmiş örnekle denendi.
 
+## Faz 7: isimler ve Minecraft
+
+- Enum sabit gövdeleri ve sabit adları her zaman geri konur; paket adıyla karışan sınıf, iç sınıf ve alanlar `a_` olur.
+- "Karartılmış isimleri düzelt" açıkken adlar koddaki ipuçlarından gelir, ipucu yoksa sıra adı verilir; eski ve yeni adlar `AD_TABLOSU.tsv` dosyasındadır.
+- Access widener, mixin config, refmap ve mod metadata içindeki adlar da çevrilir. Access transformer'da çalışma adı kalır, okunur ad yoruma yazılır.
+- Mod bilgisi: bağımlılıklar, giriş noktaları, mixinler, access widener/transformer.
+- Eşleme alınamazsa nedeni ve ne yapılacağı yazılır.
+- Elle yeniden adlandırma (F2): derleyiciyle denetlenir, geri alınır, yeniden çıkarınca korunur. Kotlin kaynakları değişmez, listelenir.
+- Ölçüm (adsiz, birleştirme öncesi motor): derlenen 49/82 → 67/78 (açıkken 66/78), aynı davranış 111/116 → 116/116. Sabit gövdeleri enum'a girdiği için payda küçüldü; denetim aracı buna göre değişti.
+
 ## Faz 8: çıktı
 
 - Çıktı bir Gradle projesi: düz Java, Fabric, Forge, NeoForge. Sürümler mod dosyasından okunur; bilinmeyen boş kalır ve derleme açık bir mesajla durur.
@@ -189,6 +199,12 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 - `rapor.html` (tek dosya, internetsiz, açık/koyu) ve `rapor.json` (şema sürümü 1). Sonuç ekranında "Raporu aç".
 - Gradle ile denendi: duz ve gson, birkaç satır elle düzeltilince derlendi. Fabric'te 20 dosyanın 17'si javac'ta hatasız.
 - Doğrulanamadı: Fabric'in tam Gradle derlemesi, Forge ve NeoForge derlemesi (indirme gerekir). Kotlin sınıfları Java olarak yazılır ve çoğu derlenmez.
+
+## İnceleme (hata avı)
+
+- Güvenlik: `javac`, `-proc:none` ile bile sınıf yolundaki derleyici eklentisini yüklüyordu; "İç içe JAR'lar" kapalıyken jar'daki kod çalışabiliyordu. Kapatıldı, testi var (`StaticOnlyTest`). Yayımlanmış sürümde bu denetim yok.
+- Önceki çıktının içinden açılan jar artık çıktı temizlenirken silinmiyor.
+- Kendini katlayan ifade "sabit hesap" adımını kilitlemiyor.
 
 ## Paralel dallar
 
