@@ -114,6 +114,14 @@ const currentView = () => $('.nav-btn.active').dataset.view;
 let escArmed = 0;
 
 function onKey(e) {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('#invPackages .node, .unit-row')) {
+    e.preventDefault();
+    const { pkg, special } = e.target.dataset;
+    e.target.click();
+    // paket listesi seçimde yeniden çizilir: odak aynı satıra döner
+    if (!e.target.isConnected) $$('#invPackages .node').find((n) => n.dataset.pkg === pkg && n.dataset.special === special)?.focus();
+    return;
+  }
   if (explorerKey(e)) { e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey) {
@@ -454,7 +462,7 @@ function renderOptions(host, item) {
 
 function toggleRow(key, title, desc) {
   return `<div class="opt"><div class="opt-text"><b>${title}</b><span>${desc}</span></div>
-    <label class="switch"><input type="checkbox" data-toggle="${key}" ${state.settings[key] ? 'checked' : ''}><i></i></label></div>`;
+    <label class="switch"><input type="checkbox" data-toggle="${key}" aria-label="${esc(title)}" ${state.settings[key] ? 'checked' : ''}><i></i></label></div>`;
 }
 
 async function fillVersions() {
@@ -467,7 +475,11 @@ async function saveSettings(patch) {
   state.settings = { ...state.settings, ...patch };
   await jg.setSettings(state.settings);
   applyMotion(state.settings);
+  // Ayarlar yeniden çizilir: klavye odağı aynı denetime döner.
+  const el = document.activeElement?.closest('#settings [data-toggle], #settings .seg button');
+  const q = el && (el.dataset.toggle ? `#settings [data-toggle="${el.dataset.toggle}"]` : `#${el.parentElement.id} [data-v="${el.dataset.v}"]`);
   renderSettings();
+  if (q) $(q)?.focus({ preventScroll: true });
 }
 
 // ======================================================================== running
@@ -505,6 +517,12 @@ async function startRun() {
   setScene({ mode: hasError ? 'error' : hasDone && !state.cancelRequested ? 'done' : 'idle' }, 3500);
   showHomeState();
   const done = state.queue.filter((q) => q.status === 'done');
+  // Çalışırken başka sayfaya geçen kullanıcı oradan koparılmaz.
+  const only = state.queue.length === 1 && done[0];
+  if (state.settings.openBrowserOnDone && only && isPerfect(only.result) && currentView() === 'home') {
+    toast('Kaynak kod hazır', 'ok', 5000, 'Özet ve rapor "Kaynak Çıkar" sayfasında.');
+    openBrowser(only.result.output, only.analysis?.modName || only.name);
+  }
   if (document.hidden && done.length) new Notification('JarGlass', { body: `${done.length} JAR çıkarıldı` });
 }
 
@@ -758,6 +776,8 @@ async function cancelRun() {
 
 // ======================================================================== done
 
+const isPerfect = (ev) => !ev.failed && !ev.missing && !ev.closedVaults?.length;
+
 function renderDone() {
   const items = state.queue.filter((q) => q.status === 'done');
   const item = items[items.length - 1];
@@ -766,7 +786,7 @@ function renderDone() {
   const a = item.analysis || {};
   const vaults = ev.closedVaults || [];
   const partial = ev.failed || ev.missing;
-  const perfect = !partial && !vaults.length;
+  const perfect = isPerfect(ev);
   const host = $('#homeDone');
   host.innerHTML = `
     <div class="done-hero glass">
@@ -798,6 +818,7 @@ function renderDone() {
           <dt>Çözülemeyen isim</dt><dd>${ev.unmapped ? `<span class="c-warn">${fmtNum(ev.unmapped)}</span>` : '0'}</dd>
           <dt>Tam çözülemeyen sınıf</dt><dd>${ev.failed ? `<span class="c-warn">${fmtNum(ev.failed)} (bytecode yorumda)</span>` : '0'}</dd>
           <dt>Eksik sınıf</dt><dd>${ev.missing ? `<span class="c-err">${fmtNum(ev.missing)}</span>` : '0'}</dd>
+          ${compileRow(ev.compile)}
           ${ev.zip ? `<dt>ZIP</dt><dd>${esc(basename(ev.zip))}</dd>` : ''}
         </dl>
         ${ev.deobfPipeline ? (() => {
@@ -834,9 +855,9 @@ function renderDone() {
           <button class="btn ghost" id="dNew">${icon('plus')}Yeni JAR</button>
         </div>
         ${items.length > 1
-          ? `<div class="panel-title gap">${icon('jar')}Çıkarılan JAR'lar</div><div class="nested-list">${items.map((x) => `<div class="nested-item unit-row" data-root="${esc(x.result.output)}" data-title="${esc(x.analysis?.modName || x.name)}">${icon('check')}<span class="n">${esc(x.analysis?.modName || x.name)}</span><span class="muted">${fmtNum(x.result.decompiled)} dosya</span></div>`).join('')}</div>`
+          ? `<div class="panel-title gap">${icon('jar')}Çıkarılan JAR'lar</div><div class="nested-list">${items.map((x) => `<div role="button" tabindex="0" class="nested-item unit-row" data-root="${esc(x.result.output)}" data-title="${esc(x.analysis?.modName || x.name)}">${icon('check')}<span class="n">${esc(x.analysis?.modName || x.name)}</span><span class="muted">${fmtNum(x.result.decompiled)} dosya</span></div>`).join('')}</div>`
           : (ev.unitList || []).length
-            ? `<div class="panel-title gap">${icon('layers')}Arşivler</div><div class="nested-list">${ev.unitList.map((u) => `<div class="nested-item unit-row" data-src="${esc(u.src)}">${icon(u.label === 'Ana JAR' ? 'jar' : 'layers')}<span class="n">${esc(u.label)}</span>${u.repaired ? `<span class="badge soft">${fmtNum(u.repaired)} onarıldı</span>` : ''}${u.partial ? `<span class="badge warn">${fmtNum(u.partial)} kısmi</span>` : ''}<span class="muted">${fmtNum(u.files)} dosya</span></div>`).join('')}</div>`
+            ? `<div class="panel-title gap">${icon('layers')}Arşivler</div><div class="nested-list">${ev.unitList.map((u) => `<div role="button" tabindex="0" class="nested-item unit-row" data-src="${esc(u.src)}">${icon(u.label === 'Ana JAR' ? 'jar' : 'layers')}<span class="n">${esc(u.label)}</span>${u.repaired ? `<span class="badge soft">${fmtNum(u.repaired)} onarıldı</span>` : ''}${u.partial ? `<span class="badge warn">${fmtNum(u.partial)} kısmi</span>` : ''}<span class="muted">${fmtNum(u.files)} dosya</span></div>`).join('')}</div>`
             : ''}
       </div>
     </div>
@@ -874,6 +895,19 @@ function renderDone() {
 function vaultNote(vaults) {
   if (!vaults?.length) return '';
   return `<div class="note vault" role="alert">${icon('alert')}<span><b>Asıl sınıflar şifreli bir kasada kaldı.</b> Anahtar ancak jar çalışırken oluşuyor, JarGlass ise jar'ı hiç çalıştırmaz. Çıktıda yalnız kasayı açan sınıflar var.<br><code>${vaults.map(esc).join('<br>')}</code></span></div>`;
+}
+
+/** Yazılan kaynak yeniden derlenip asıl bytecode ile karşılaştırıldıysa sonucu; ölçülmediyse satır yok. */
+function compileRow(c) {
+  if (!c?.files) return '';
+  const bad = c.files - c.clean - c.unknown;
+  const parts = [
+    `${fmtNum(c.clean)} / ${fmtNum(c.files)} dosya hatasız${c.clean > c.before ? ` (onarımdan önce ${fmtNum(c.before)})` : ''}`,
+    bad > 0 ? `<span class="c-warn">${fmtNum(bad)} dosyada hata</span>` : '',
+    c.unknown ? `${fmtNum(c.unknown)} dosya ölçülemedi (kütüphanesi yok)` : '',
+    c.compared ? `${fmtNum(c.compared)} metot asıl kodla karşılaştırıldı, ${c.different ? `<span class="c-warn">${fmtNum(c.different)} farklı</span>` : 'fark yok'}` : '',
+  ];
+  return `<dt>Derleyici denetimi</dt><dd id="dCompile" class="wrap">${parts.filter(Boolean).join(' · ')}</dd>`;
 }
 
 function passSummary(ev) {

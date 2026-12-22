@@ -9,7 +9,7 @@ const { JARGLASS_TEST_JAR: JAR, THEME = 'dark' } = process.env;
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jg-check-'));
 
 module.exports = {
-  settings: { theme: THEME, outputMode: 'custom', outputDir: work, zip: false },
+  settings: { theme: THEME, outputMode: 'custom', outputDir: work, zip: false, openBrowserOnDone: false },
   async run({ js, size, shot, sleep, outDir }) {
     await size(1366, 900);
     await sleep(1000);

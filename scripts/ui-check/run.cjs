@@ -17,6 +17,8 @@ if (scenario.settings) fs.writeFileSync(path.join(profile, 'settings.json'), JSO
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let started = false;
+// Senaryo takılırsa pencere açık kalmaz.
+setTimeout(() => { console.log('ZAMAN ASIMI'); app.exit(2); }, Number(process.env.UI_TIMEOUT || 240) * 1000);
 app.on('browser-window-created', (_e, win) => {
   if (started) return;
   started = true;
@@ -46,6 +48,8 @@ app.on('browser-window-created', (_e, win) => {
     };
     try { await scenario.run(ctx); } catch (e) { console.log('SENARYO HATASI', e); code = 1; }
     console.log('KONSOL:', JSON.stringify(messages));
+    // Pencere kapanınca uygulama 0 ile çıkardı; senaryonun sonucu kaybolmasın.
+    app.once('will-quit', () => app.exit(code));
     setTimeout(() => app.exit(code), 900);
     win.close();
   });
