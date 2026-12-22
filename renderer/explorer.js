@@ -319,7 +319,7 @@ async function showTab(tab, line = 0) {
 function renderCrumbs(rel) {
   const parts = rel.split('/');
   const src = parts.findIndex((p, i) => /^java\d*$/.test(p) && parts[i - 1] === 'main');
-  const crumbs = src >= 0 && parts.length - src > 2 ? [parts.slice(src + 1, -1).join('.'), parts[parts.length - 1]] : parts;
+  const crumbs = src >= 0 ? [parts.slice(src + 1, -1).join('.'), parts[parts.length - 1]].filter(Boolean) : parts;
   $('#crumbs').title = rel;
   $('#crumbs').innerHTML = crumbs.map((c, i) => (i === crumbs.length - 1 ? `<b>${esc(c)}</b>` : `<span>${esc(c)}</span>${icon('chevron')}`)).join('');
 }
