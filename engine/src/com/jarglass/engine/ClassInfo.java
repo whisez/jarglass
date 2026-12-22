@@ -48,6 +48,11 @@ final class ClassInfo {
         return false;
     }
 
+    boolean hasField(String name, String desc) {
+        for (Member f : fields) if (f.name.equals(name) && f.desc.equals(desc)) return true;
+        return false;
+    }
+
     static ClassInfo read(byte[] bytes) {
         ClassInfo ci = new ClassInfo();
         ClassReader cr = new ClassReader(bytes);

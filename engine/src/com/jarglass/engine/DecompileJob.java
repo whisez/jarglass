@@ -101,6 +101,9 @@ public final class DecompileJob {
     private String embeddedInfo;
     private Path tmp;
     private int nestedCount;
+    static final String NAME_TABLE = "AD_TABLOSU.tsv";
+    private ObfNames.Result obfNames;
+    private TextNames textNames;
     /** Classes that cannot be read at all -> reason. */
     private final Map<String, String> damaged = new TreeMap<>();
 
@@ -172,6 +175,11 @@ public final class DecompileJob {
             // ---- resources
             Out.stage("resources", "Kaynak dosyalar kopyalanıyor");
             int resCount = 0;
+            if (mappings != null) {
+                List<String> tops = new ArrayList<>();
+                for (Unit u : units) tops.addAll(u.analysis.topLevelNames);
+                textNames = new TextNames(mappings, tops);
+            }
             for (Unit u : units) resCount += copyResources(u);
 
             // ---- report + zip
@@ -182,6 +190,7 @@ public final class DecompileJob {
             int missingTotal = units.stream().mapToInt(x -> x.missing.size()).sum();
             long dur = System.currentTimeMillis() - started;
             writeBuildFiles(outRoot, analysis, mainJar, units);
+            if (obfNames != null && !obfNames.rows.isEmpty()) Files.writeString(outRoot.resolve(NAME_TABLE), ObfNames.table(obfNames.rows, mappings), StandardCharsets.UTF_8);
             writeReport(outRoot, analysis, units, resCount, dur);
             writeAiHelpFile(outRoot, units);
             writeQualityReport(outRoot, units);
@@ -359,7 +368,8 @@ public final class DecompileJob {
             if (simple.equals("package-info") || simple.equals("module-info")) continue;
             if (simple.length() > 100) base = t.substring(0, t.length() - simple.length()) + simple.substring(0, 80) + "_" + Integer.toHexString(simple.hashCode());
             else if (!SafePaths.segment(simple).equals(simple) && SafePaths.segment(simple).equals("_" + simple)) base = t + "_";
-            else if (takenPackages.contains(t)) base = t + "_";
+            // Java reads "a" in "a.b.C" as the class before the package when a class called "a" is in sight
+            else if (takenPackages.contains(t) || takenPackages.contains(simple)) base = t + "_";
             boolean clash = !seen.add(t.toLowerCase(Locale.ROOT));
             if (!clash && base.equals(t)) continue;
             String name = base;
@@ -651,24 +661,13 @@ public final class DecompileJob {
         Out.stage("remap", mappings != null ? "Minecraft isimleri çözülüyor" : "Sınıflar hazırlanıyor");
         int done = 0;
         int idx = 0;
+        if (cfg.renameObfuscated) {
+            for (Unit u : units) deobfuscate(u); // decrypted texts give better names, and names reach across archives
+            nameObfuscated(units);
+        }
         for (Unit u : units) {
             JarRemapper remapper = mappings != null ? new JarRemapper(mappings, u.analysis.refmap) : null;
-            if (cfg.deobfuscate && !(cfg.skipLibraries && u.archivePath != null)) {
-                String vault = DeobfPasses.closedVault(u.jar.entries);
-                if (vault != null) {
-                    totals.closedVaults.add(u.label + ": " + vault);
-                    warn(u.label + ": asıl sınıflar şifreli bir kasanın içinde (" + vault + ") ve açılamadı. Anahtar koruma kodu çalışınca oluşuyor; JarGlass jar kodunu çalıştırmaz. Çıktıda yalnız açıcı sınıflar var");
-                }
-                Map<String, String> classRenames = DeobfPasses.run(u.jar.entries, cfg.deobfPasses, totals);
-                if (!classRenames.isEmpty()) {
-                    Set<String> updatedTop = new LinkedHashSet<>();
-                    for (String n : u.analysis.topLevelNames) updatedTop.add(classRenames.getOrDefault(n, n));
-                    u.analysis.topLevelNames.clear();
-                    u.analysis.topLevelNames.addAll(updatedTop);
-                    u.classNames = null;
-                }
-                Out.stage("remap", mappings != null ? "Minecraft isimleri çözülüyor" : "Sınıflar hazırlanıyor");
-            }
+            if (!cfg.renameObfuscated) deobfuscate(u);
             Path out = tmp.resolve("u" + (idx++) + ".jar");
             try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(out))) {
                 zos.setLevel(1);
@@ -684,15 +683,20 @@ public final class DecompileJob {
                         if (!mapped.equals(cn)) n = mapped + ".class";
                     }
                     byte[] b = e.getValue();
+                    if (mappings != null && mappings.renamed) try {
+                        b = remapper.remap(b); // first: a bridge is only recognised once both methods have one name
+                    } catch (RuntimeException unreadable) { /* tried again below */ }
+                    boolean named = b != e.getValue();
                     try {
                         b = Hygiene.fix(b);
                     } catch (Throwable t) {
                         // keep as is
                     }
+                    b = Bridges.fix(b);
                     recordLvt(u, n, b);
                     if (remapper != null) {
                         try {
-                            b = remapper.remap(b);
+                            if (!named) b = remapper.remap(b);
                             collectUnmapped(b);
                         } catch (Throwable t) {
                             String cn = original.substring(0, original.length() - 6);
@@ -721,7 +725,9 @@ public final class DecompileJob {
             u.noLvtGroups.removeAll(u.lvtGroups);
             if (mappings != null) {
                 Set<String> renamed = new LinkedHashSet<>();
-                for (String n : u.analysis.topLevelNames) renamed.add(mappings.mapClass(n));
+                for (String n : u.analysis.topLevelNames)
+                    if (!mappings.nameless.containsKey(n)) renamed.add(mappings.mapClass(n));
+                    else { u.topLevel--; totalTopLevel--; } // written inside the class it belongs to
                 u.expectedTop = renamed;
             }
             if (cfg.skipLibraries && u.archivePath == null) markLibraries(u);
@@ -763,6 +769,41 @@ public final class DecompileJob {
         if (mappings != null) {
             if (unmapped.isEmpty()) Out.ok("Tüm Minecraft isimleri çözüldü");
             else Out.warn(unmapped.size() + " isim eşlenemedi (ör. " + String.join(", ", unmapped.stream().limit(4).toList()) + ")");
+        }
+    }
+
+    private void deobfuscate(Unit u) {
+        if (cfg.deobfuscate && !(cfg.skipLibraries && u.archivePath != null)) {
+            String vault = DeobfPasses.closedVault(u.jar.entries);
+            if (vault != null) {
+                totals.closedVaults.add(u.label + ": " + vault);
+                warn(u.label + ": asıl sınıflar şifreli bir kasanın içinde (" + vault + ") ve açılamadı. Anahtar koruma kodu çalışınca oluşuyor; JarGlass jar kodunu çalıştırmaz. Çıktıda yalnız açıcı sınıflar var");
+            }
+            Map<String, String> classRenames = DeobfPasses.run(u.jar.entries, cfg.deobfPasses, totals);
+            if (!classRenames.isEmpty()) {
+                Set<String> updatedTop = new LinkedHashSet<>();
+                for (String n : u.analysis.topLevelNames) updatedTop.add(classRenames.getOrDefault(n, n));
+                u.analysis.topLevelNames.clear();
+                u.analysis.topLevelNames.addAll(updatedTop);
+                u.classNames = null;
+            }
+            Out.stage("remap", mappings != null ? "Minecraft isimleri çözülüyor" : "Sınıflar hazırlanıyor");
+        }
+    }
+
+    /** Readable names for what an obfuscator named; see {@link ObfNames}. */
+    private void nameObfuscated(List<Unit> units) {
+        Out.stage("remap", "Karartılmış adlara okunur ad veriliyor");
+        try {
+            Mappings m = mappings != null ? mappings : new Mappings("Yok", "intermediary");
+            obfNames = ObfNames.apply(units.stream().map(u -> u.jar.entries).toList(), m);
+            if (obfNames.rows.isEmpty()) { Out.info("Yeniden adlandırılacak karartılmış ad bulunmadı"); return; }
+            m.renamed = true;
+            mappings = m;
+            Out.ok("Karartılmış adlar: " + obfNames.classes + " sınıf, " + obfNames.methods + " metot, " + obfNames.fields + " alan yeniden adlandırıldı; "
+                    + obfNames.hinted + " ad koddaki bir ipucundan geldi, gerisi sıra adı (tablo: " + NAME_TABLE + ")");
+        } catch (RuntimeException e) {
+            warn("Karartılmış adlar değiştirilemedi: " + e);
         }
     }
 
@@ -1015,7 +1056,7 @@ public final class DecompileJob {
         o.put("dump-exception-on-error", "1");
         o.put("dump-bytecode-on-error", "1");
         o.put("kt-enable", cfg.kotlin ? "1" : "0");
-        o.put("rename-members", cfg.renameObfuscated ? "1" : "0");
+        o.put("rename-members", "0"); // ObfNames has done it: one set of names for every decompiler and the symbol index
         if (renamer != null) {
             o.put("variable-renaming", renamer);
             o.put("rename-parameters", "1");
@@ -1430,10 +1471,10 @@ public final class DecompileJob {
         for (Map.Entry<String, byte[]> e : items) {
             String n = e.getKey();
             try {
-                Path p = res.resolve(n);
+                Path p = res.resolve(textNames != null ? textNames.entry(n) : n);
                 Files.createDirectories(p.getParent());
                 byte[] data = e.getValue();
-                if (mappings != null) data = remapTextResource(n, data);
+                if (textNames != null) data = textNames.translate(n, data);
                 if (!packageRenames.isEmpty()) data = renamePackagesInText(n, data);
                 Files.write(p, data);
                 count++;
@@ -1487,25 +1528,6 @@ public final class DecompileJob {
         return text.equals(orig) ? data : text.getBytes(StandardCharsets.UTF_8);
     }
 
-    private byte[] remapTextResource(String name, byte[] data) {
-        String l = name.toLowerCase(java.util.Locale.ROOT);
-        boolean aw = l.endsWith(".accesswidener") || l.endsWith(".aw") || l.endsWith(".classtweaker") || l.endsWith(".ct");
-        boolean at = l.endsWith("accesstransformer.cfg") || l.endsWith("_at.cfg");
-        if (!aw && !at) return data;
-        String text = new String(data, StandardCharsets.UTF_8);
-        if (aw && !text.startsWith("accessWidener") && !text.startsWith("classTweaker")) return data;
-        StringBuilder sb = new StringBuilder();
-        String[] lines = text.split("\n", -1);
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
-            if (i == 0 && aw) line = line.replace("intermediary", "named");
-            else line = mappings.remapString(line);
-            sb.append(line);
-            if (i < lines.length - 1) sb.append('\n');
-        }
-        return sb.toString().getBytes(StandardCharsets.UTF_8);
-    }
-
     // ------------------------------------------------------------------ report
 
     private void writeReport(Path outRoot, Analyzer.Result a, List<Unit> units, int resCount, long dur) throws IOException {
@@ -1522,6 +1544,8 @@ public final class DecompileJob {
         row(r, "Java", a.javaVersion);
         row(r, "İsim şeması", a.namespaceLabel);
         row(r, "Eşleme", mappingInfo);
+        if (obfNames != null && !obfNames.rows.isEmpty())
+            row(r, "Karartılmış adlar", obfNames.classes + " sınıf, " + obfNames.methods + " metot, " + obfNames.fields + " alan yeniden adlandırıldı (" + obfNames.hinted + " tanesi koddaki ipucundan; tablo: " + NAME_TABLE + ")");
         Map<String, Integer> skipped = new LinkedHashMap<>();
         for (Unit u : units) u.skippedLibs.forEach((k, v) -> skipped.merge(k, v, Integer::sum));
         if (!skipped.isEmpty()) {

@@ -23,6 +23,10 @@ public final class Mappings {
     /** Owner-specific names (for renamed embedded game classes): "owner name desc" / "owner name". */
     public final Map<String, String> ownerMethods = new HashMap<>();
     public final Map<String, String> ownerFields = new HashMap<>();
+    /** Machine-made names were replaced ({@link ObfNames}). */
+    boolean renamed;
+    /** Compiler-made classes without a name of their own -> the class they belong to (both as the jar names them). */
+    final Map<String, String> nameless = new HashMap<>();
     /** Class headers of the jar, used to resolve members through super types. */
     Map<String, ClassInfo> pool;
     private final Map<String, String> methodCache = new ConcurrentHashMap<>();
@@ -141,6 +145,7 @@ public final class Mappings {
 
     public String mapMethod(String name) {
         String m = methods.get(name);
+        if (m == null && name.indexOf('$') >= 0 && name.indexOf('_') > 0) m = replaceTokens(name, methodToken, methods); // "mod$method_123"
         return ident(m != null ? m : name);
     }
 
@@ -167,12 +172,15 @@ public final class Mappings {
         return hit;
     }
 
-    public String resolveField(String owner, String name) {
+    public String resolveField(String owner, String name) { return resolveField(owner, name, null); }
+
+    /** @param desc shrinkers give several fields of a class one name as long as their types differ; null when unknown */
+    public String resolveField(String owner, String name, String desc) {
         if (ownerFields.isEmpty() || pool == null || owner == null) return mapField(name);
-        String key = owner + " " + name;
+        String key = owner + " " + name + " " + desc;
         String hit = fieldCache.get(key);
         if (hit != null) return hit;
-        hit = findMember(owner, name, null, false);
+        hit = findMember(owner, name, desc, false);
         hit = hit == null ? mapField(name) : ident(hit);
         fieldCache.put(key, hit);
         return hit;
@@ -186,7 +194,7 @@ public final class Mappings {
             String c = queue.poll();
             if (!seen.add(c)) continue;
             ClassInfo ci = pool.get(c);
-            String hit = method ? ownerMethods.get(c + " " + name + " " + desc) : ownerFields.get(c + " " + name);
+            String hit = method ? ownerMethods.get(c + " " + name + " " + desc) : ownerField(c, name, desc);
             if (hit != null) {
                 // a private member of a super type is not inherited
                 ClassInfo.Member decl = ci == null || !method ? null : ci.method(name, desc);
@@ -197,11 +205,17 @@ public final class Mappings {
                 ClassInfo.Member own = ci.method(name, desc);
                 if (own != null && (own.isPrivate() || own.isStatic())) return null; // declared here, not an override
             }
-            if (!method && !c.equals(owner) && ci.hasField(name) && hit == null) return null; // shadowed by an unmapped field
+            // shadowed by an unmapped field
+            if (!method && hit == null && (desc == null ? !c.equals(owner) && ci.hasField(name) : ci.hasField(name, desc))) return null;
             if (ci.superName != null) queue.add(ci.superName);
             for (String i : ci.interfaces) queue.add(i);
         }
         return null;
+    }
+
+    private String ownerField(String owner, String name, String desc) {
+        String exact = desc == null ? null : ownerFields.get(owner + " " + name + " " + desc);
+        return exact != null ? exact : ownerFields.get(owner + " " + name);
     }
 
     public boolean isRuntimeMethod(String name) {

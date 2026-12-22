@@ -4,7 +4,9 @@ import org.objectweb.asm.*;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /** Bytecode-level renaming of runtime Minecraft names (+ mixin selector strings via refmaps). */
 public final class JarRemapper {
@@ -43,12 +45,27 @@ public final class JarRemapper {
 
             @Override
             public String mapFieldName(String owner, String name, String descriptor) {
-                return m.resolveField(owner, name);
+                return m.resolveField(owner, name, descriptor);
             }
 
             @Override
             public String mapRecordComponentName(String owner, String name, String descriptor) {
-                return m.resolveField(owner, name);
+                return m.resolveField(owner, name, descriptor);
+            }
+
+            @Override
+            public String mapAnnotationAttributeName(String descriptor, String name) {
+                String owner = Type.getType(descriptor).getInternalName();
+                ClassInfo ci = m.pool == null ? null : m.pool.get(owner);
+                if (ci != null) for (ClassInfo.Member a : ci.methods) if (a.name.equals(name) && a.desc.startsWith("()")) return m.resolveMethod(owner, name, a.desc);
+                return m.mapMethod(name);
+            }
+
+            @Override
+            public String mapInnerClassName(String name, String ownerName, String innerName) {
+                if (innerName == null || map(name).equals(name)) return super.mapInnerClassName(name, ownerName, innerName);
+                String simple = ObfNames.simpleOf(map(name));
+                return simple.isEmpty() || Character.isDigit(simple.charAt(0)) ? super.mapInnerClassName(name, ownerName, innerName) : simple;
             }
         };
     }
@@ -80,6 +97,31 @@ public final class JarRemapper {
     /** Rewrites annotation string values (mixin targets, @At targets, @Shadow aliases ...). */
     private final class StringFixer extends ClassVisitor {
         private final Map<String, String> ref;
+
+        private final Set<String> listed = new HashSet<>();
+        private String name;
+
+        @Override
+        public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+            this.name = name;
+            super.visit(version, access, name, signature, superName, interfaces);
+        }
+
+        @Override
+        public void visitInnerClass(String name, String outer, String inner, int access) {
+            listed.add(name);
+            super.visitInnerClass(name, outer, inner, access);
+        }
+
+        /** The shrinker threw away which class belonged to which; decompilers go by this table. */
+        @Override
+        public void visitEnd() {
+            m.nameless.forEach((in, out) -> {
+                String i = m.mapClass(in);
+                if ((i.equals(name) || m.mapClass(out).equals(name)) && !listed.contains(i)) super.visitInnerClass(i, null, null, Opcodes.ACC_STATIC);
+            });
+            super.visitEnd();
+        }
 
         StringFixer(ClassVisitor cv, Map<String, String> ref) {
             super(Opcodes.ASM9, cv);
@@ -140,6 +182,7 @@ public final class JarRemapper {
         public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
             MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
             if (mv == null) return null;
+            mv = new LocalNames(mv, m.renamed, access, descriptor);
             return new MethodVisitor(Opcodes.ASM9, mv) {
                 @Override
                 public AnnotationVisitor visitAnnotation(String d, boolean v) {

@@ -36,6 +36,7 @@ final class SmartNames {
     private static void suggest(byte[] bytes, Mappings mappings, Map<String, String> out) {
         ClassReader cr = new ClassReader(bytes);
         String self = cr.getClassName();
+        boolean isEnum = "java/lang/Enum".equals(cr.getSuperName());
         Map<String, String> fieldDesc = new LinkedHashMap<>();
         Set<String> taken = new HashSet<>();
         Map<String, String> fromLabel = new HashMap<>();
@@ -91,7 +92,8 @@ final class SmartNames {
             if (!OBFUSCATED.matcher(current).matches()) continue;
             String base = null;
             String label = fromLabel.get(f.getKey());
-            if (label != null) base = camel(label);
+            // the text given to an enum constant is its real name: name() and valueOf() depend on it
+            if (label != null) base = isEnum && f.getValue().equals("L" + self + ";") && label.matches("[A-Za-z_][A-Za-z0-9_]*") ? label : camel(label);
             if (base == null && casts.containsKey(f.getKey())) {
                 String type = casts.get(f.getKey()).entrySet().stream().max(Map.Entry.comparingByValue()).get().getKey();
                 if (type.startsWith("java/") || type.startsWith("[")) continue; // "integer", "string" say nothing
@@ -117,6 +119,11 @@ final class SmartNames {
             else b.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1));
         }
         String r = b.toString();
+        if (r.length() > 1 && r.substring(1).equals(r.substring(1).toUpperCase(Locale.ROOT)) && s.equals(s.toUpperCase(Locale.ROOT))) { // "AIM RANGE"
+            b.setLength(0);
+            for (String p : parts) if (!p.isEmpty()) b.append(b.length() == 0 ? p.toLowerCase(Locale.ROOT) : p.charAt(0) + p.substring(1).toLowerCase(Locale.ROOT));
+            r = b.toString();
+        }
         return r.isEmpty() || !Character.isJavaIdentifierStart(r.charAt(0)) ? null : r;
     }
 
