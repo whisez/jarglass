@@ -54,20 +54,22 @@ module.exports = {
 
     // Raporun kendisi: ayrı pencerede, ağ kapalı
     for (const [name, w] of [['genis', 1280], ['dar', 420]]) {
-      const page = new BrowserWindow({ show: false, width: w, height: 1000, webPreferences: { sandbox: true, contextIsolation: true, partition: 'rapor-' + name } });
+      const page = new BrowserWindow({ width: w, height: 1000, webPreferences: { sandbox: true, contextIsolation: true, partition: 'rapor-' + name } });
       const asked = [], errors = [];
       page.webContents.session.webRequest.onBeforeRequest((d, cb) => { if (!/^(file|devtools|data):/.test(d.url)) asked.push(d.url); cb({}); });
       page.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') errors.push(e.message); });
+      await page.loadFile(file); // boş pencere hata ayıklayıcı komutlarına yanıt vermiyor
       page.webContents.debugger.attach('1.3');
       const cdp = (m, p) => page.webContents.debugger.sendCommand(m, p);
       await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: THEME }] });
       await cdp('Emulation.setDeviceMetricsOverride', { width: w, height: 1000, deviceScaleFactor: 1, mobile: false });
-      await page.loadFile(file);
       await sleep(300);
       const v = await page.webContents.executeJavaScript(`({ wide: document.documentElement.scrollWidth - innerWidth, bg: getComputedStyle(document.body).backgroundColor, h: document.documentElement.scrollHeight })`);
       ok(`rapor ${name}: ağ isteği ve hata yok`, !asked.length && !errors.length, JSON.stringify([asked, errors]));
       ok(`rapor ${name}: sayfa yana taşmıyor`, v.wide <= 0, JSON.stringify(v));
-      const r = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: Math.min(v.h, 3600), scale: 1 } });
+      await cdp('Emulation.setDeviceMetricsOverride', { width: w, height: Math.min(v.h, 3600), deviceScaleFactor: 1, mobile: false });
+      await sleep(400);
+      const r = await cdp('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(path.join(outDir, `rapor-${THEME}-${name}.png`), Buffer.from(r.data, 'base64'));
       page.destroy();
     }

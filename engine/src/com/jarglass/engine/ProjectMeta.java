@@ -65,8 +65,8 @@ final class ProjectMeta {
         m.minecraft = minecraft(raw, a, mcUsed, chosen);
         m.fabricLoader = inManifest(raw, "Fabric-Loader-Version");
         m.fabricApi = Known.none("kod Fabric API sınıflarını kullanıyor ama mod dosyası sürüm yazmıyor");
-        m.forge = Known.none("mods.toml içinde tam Forge sürümü yazmıyor");
-        m.neoforge = Known.none("mods.toml içinde tam NeoForge sürümü yazmıyor");
+        m.forge = Known.none("mod dosyasında tam Forge sürümü yazmıyor");
+        m.neoforge = Known.none("mod dosyasında tam NeoForge sürümü yazmıyor");
         m.readFabric(jar);
         m.readQuilt(jar);
         m.readToml(jar.entries.get("META-INF/neoforge.mods.toml") != null ? jar.entries.get("META-INF/neoforge.mods.toml") : jar.entries.get("META-INF/mods.toml"));

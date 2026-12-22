@@ -115,6 +115,8 @@ class BuildFilesTest {
     @Test
     void oldForgeUsesItsMcpNames() throws Exception {
         var p = project(Map.of("mcmod.info", b("[{\"modid\":\"old\",\"version\":\"1\",\"mcversion\":\"1.12.2\"}]")));
+        assertEquals(List.of("forge_version", "mcp_version"), p.unknownVersions(), "1.12.2 için resmi eşleme yok, MCP sürümü sorulur");
+        assertFalse(BuildFiles.script(p).contains("'official'"));
         p.mapping = "MCP stable_39-1.12 + snapshot_20180814-1.12";
         assertEquals("legacyforge", p.kind);
         assertTrue(BuildFiles.script(p).contains("mappings channel: 'stable', version: '39-1.12'"));
