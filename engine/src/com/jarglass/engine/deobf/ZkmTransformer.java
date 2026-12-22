@@ -1,6 +1,5 @@
 package com.jarglass.engine.deobf;
 
-import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.SimpleRemapper;
@@ -10,8 +9,8 @@ import org.objectweb.asm.tree.analysis.BasicInterpreter;
 import org.objectweb.asm.tree.analysis.BasicValue;
 import org.objectweb.asm.tree.analysis.Frame;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import com.jarglass.engine.Sandbox;
+
 import java.util.*;
 
 /**
@@ -20,6 +19,16 @@ import java.util.*;
  */
 public final class ZkmTransformer {
     private ZkmTransformer() {}
+
+    /** The decrypt helpers of one class, isolated from the rest of it and evaluated only in the {@link Sandbox}. */
+    private record Shadow(Sandbox box, ClassNode node) {
+        Object get(String field) throws Sandbox.Failed { return box.staticField(node.name, field); }
+        Decryptor method(MethodNode m) { return m == null ? null : new Decryptor(box, node.name, m.name, m.desc); }
+    }
+
+    private record Decryptor(Sandbox box, String owner, String name, String desc) {
+        Object call(Object... args) throws Sandbox.Failed { return box.call(owner, name, desc, args, null, null); }
+    }
 
     public static final class Stats {
         public int classesProcessed;
@@ -179,11 +188,11 @@ public final class ZkmTransformer {
         }
 
         // Step C: Build & load Shadow class if DES or xorMethod exists
-        Class<?> shadowClass = null;
-        Method shadowIntDecrypt = null;
-        Method shadowLongDecrypt = null;
-        Method shadowStrDecrypt = null;
-        Method shadowXor = null;
+        Shadow shadowClass = null;
+        Decryptor shadowIntDecrypt = null;
+        Decryptor shadowLongDecrypt = null;
+        Decryptor shadowStrDecrypt = null;
+        Decryptor shadowXor = null;
         Object[] shadowXorObjArr = null;
         String[] shadowXorStrArr = null;
         Map<String, String[]> stage1StringArrays = new HashMap<>();
@@ -194,84 +203,45 @@ public final class ZkmTransformer {
         if (hasDes || xorMethod != null) {
             try {
                 try {
-                    shadowClass = buildAndLoadShadow(cn, shadowId, prov, classKeyValue, clinit,
+                    shadowClass = buildShadow(cn, shadowId, prov, classKeyValue, clinit,
                             intDecryptMethod, longDecryptMethod, strDecryptMethod, xorMethod,
                             objArrayInitMethod, utf8Method, false);
                 } catch (Throwable firstErr) {
-                    shadowClass = buildAndLoadShadow(cn, shadowId, prov, classKeyValue, clinit,
+                    shadowClass = buildShadow(cn, shadowId, prov, classKeyValue, clinit,
                             intDecryptMethod, longDecryptMethod, strDecryptMethod, xorMethod,
                             objArrayInitMethod, utf8Method, true);
                 }
                 stats.shadowLoaded++;
 
-                if (intDecryptMethod != null) {
-                    shadowIntDecrypt = shadowClass.getDeclaredMethod(intDecryptMethod.name, int.class, long.class);
-                    shadowIntDecrypt.setAccessible(true);
-                }
-                if (longDecryptMethod != null) {
-                    shadowLongDecrypt = shadowClass.getDeclaredMethod(longDecryptMethod.name, int.class, long.class);
-                    shadowLongDecrypt.setAccessible(true);
-                }
-                if (strDecryptMethod != null) {
-                    shadowStrDecrypt = shadowClass.getDeclaredMethod(strDecryptMethod.name, int.class, long.class);
-                    shadowStrDecrypt.setAccessible(true);
-                }
+                shadowIntDecrypt = shadowClass.method(intDecryptMethod);
+                shadowLongDecrypt = shadowClass.method(longDecryptMethod);
+                shadowStrDecrypt = shadowClass.method(strDecryptMethod);
+                shadowXor = shadowClass.method(xorMethod);
                 if (xorMethod != null) {
-                    shadowXor = shadowClass.getDeclaredMethod(xorMethod.name, long.class, long.class);
-                    shadowXor.setAccessible(true);
-                    if (xorObjField != null) {
-                        Field f = shadowClass.getDeclaredField(xorObjField);
-                        f.setAccessible(true);
-                        shadowXorObjArr = (Object[]) f.get(null);
-                    }
-                    if (xorStrField != null) {
-                        Field f = shadowClass.getDeclaredField(xorStrField);
-                        f.setAccessible(true);
-                        shadowXorStrArr = (String[]) f.get(null);
-                    }
+                    if (xorObjField != null) shadowXorObjArr = (Object[]) shadowClass.get(xorObjField);
+                    if (xorStrField != null) shadowXorStrArr = (String[]) shadowClass.get(xorStrField);
                 }
 
                 // Captured <clinit> local String[] (used by enums via ALOAD var; ICONST; AALOAD)
-                try {
-                    Field lf = shadowClass.getDeclaredField("__zkm_local_str_arr");
-                    Field lv = shadowClass.getDeclaredField("__zkm_local_str_var");
-                    String[] larr = (String[]) lf.get(null);
-                    int lvar = lv.getInt(null);
-                    if (larr != null && lvar >= 0 && larr.length > 0 && larr[0] != null && strDecryptMethod == null) {
-                        clinitLocalStringArrays.put(lvar, larr);
-                    }
-                } catch (Throwable ignored) {}
+                if (strDecryptMethod == null && shadowClass.get("__zkm_local_str_arr") instanceof String[] larr
+                        && shadowClass.get("__zkm_local_str_var") instanceof Integer lvar
+                        && lvar >= 0 && larr.length > 0 && larr[0] != null) {
+                    clinitLocalStringArrays.put(lvar, larr);
+                }
 
                 // Captured <clinit> single local String (used when DES decrypts 1 string into ASTORE var)
-                try {
-                    Field sf = shadowClass.getDeclaredField("__zkm_local_str_single");
-                    Field sv = shadowClass.getDeclaredField("__zkm_local_str_single_var");
-                    String lstr = (String) sf.get(null);
-                    int svar = sv.getInt(null);
-                    if (lstr != null && svar >= 0 && strDecryptMethod == null) {
-                        clinitLocalSingleStrings.put(svar, lstr);
-                    }
-                } catch (Throwable ignored) {}
+                if (strDecryptMethod == null && shadowClass.get("__zkm_local_str_single") instanceof String lstr
+                        && shadowClass.get("__zkm_local_str_single_var") instanceof Integer svar && svar >= 0) {
+                    clinitLocalSingleStrings.put(svar, lstr);
+                }
 
                 // Collect decrypted Stage-1 String[] and single String fields
-                for (Field f : shadowClass.getDeclaredFields()) {
-                    f.setAccessible(true);
-                    String fn = f.getName();
-                    if (fn.equals("__zkm_local_str_arr") || fn.equals("__zkm_local_str_var")
-                            || fn.equals("__zkm_local_str_single") || fn.equals("__zkm_local_str_single_var")
-                            || fn.equals(xorStrField) || fn.equals(stage2EncryptedStrArrField)) {
-                        continue;
-                    }
-                    if (f.getType() == String[].class) {
-                        String[] arr = (String[]) f.get(null);
-                        if (arr != null && arr.length > 0 && arr[0] != null) {
-                            stage1StringArrays.put(fn, arr);
-                        }
-                    } else if (f.getType() == String.class) {
-                        String s = (String) f.get(null);
-                        if (s != null) {
-                            stage1SingleStrings.put(fn, s);
-                        }
+                for (FieldNode f : shadowClass.node().fields) {
+                    if (f.name.startsWith("__zkm_local_str_") || f.name.equals(xorStrField) || f.name.equals(stage2EncryptedStrArrField)) continue;
+                    if (f.desc.equals("[Ljava/lang/String;")) {
+                        if (shadowClass.get(f.name) instanceof String[] arr && arr.length > 0 && arr[0] != null) stage1StringArrays.put(f.name, arr);
+                    } else if (f.desc.equals("Ljava/lang/String;")) {
+                        if (shadowClass.get(f.name) instanceof String str) stage1SingleStrings.put(f.name, str);
                     }
                 }
             } catch (Throwable t) {
@@ -407,7 +377,7 @@ public final class ZkmTransformer {
         return true;
     }
 
-    private static Class<?> buildAndLoadShadow(
+    private static Shadow buildShadow(
             ClassNode cn, int shadowId, ZkmKeySolver.KeyProviderInfo prov, Long classKeyValue, MethodNode clinit,
             MethodNode intDecrypt, MethodNode longDecrypt, MethodNode strDecrypt,
             MethodNode xorMethod, MethodNode objArrayInit, MethodNode utf8Method, boolean strictDesEnd) throws Exception {
@@ -435,21 +405,7 @@ public final class ZkmTransformer {
 
         SimpleRemapper remapper = new SimpleRemapper(cn.name, shadowInternalName);
 
-        // Safety gate: these methods are only ever IDENTIFIED by a narrow descriptor + a single
-        // LDC-string match (e.g. "(IJ)I" containing "DES/CBC/NoPadding") — trivial for a hand-crafted
-        // malicious jar to imitate. Unlike the fully sandboxed Emulator, this Shadow class is loaded
-        // and genuinely EXECUTED via a real JVM ClassLoader, so blindly trusting that narrow match
-        // would let a crafted jar smuggle arbitrary bytecode (Runtime.exec, reflection, …) into
-        // real execution the moment someone decompiles it. Reject the whole shadow attempt — falling
-        // back to leaving the original (undeciphered) bytecode in place — if any helper references
-        // anything outside the tiny API surface a real ZKM decrypt/xor/init routine ever needs.
         MethodNode[] helpers = {intDecrypt, longDecrypt, strDecrypt, xorMethod, objArrayInit, utf8Method};
-        for (MethodNode h : helpers) {
-            if (h == null) continue;
-            if (!AsmUtils.isMethodBodySafeToExecute(h, cn.name)) {
-                throw new SecurityException("zkm shadow helper references a disallowed API: " + h.name + h.desc);
-            }
-        }
         for (MethodNode h : helpers) {
             if (h == null) continue;
             MethodNode copy = AsmUtils.remapMethod(h, cn.name, remapper);
@@ -461,34 +417,15 @@ public final class ZkmTransformer {
         if (clinit != null) {
             MethodNode clinitCopy = buildTruncatedZkmClinit(cn, clinit, shadowInternalName, prov, remapper, classKeyValue, copiedFields, strictDesEnd);
             if (clinitCopy != null) {
-                // Defense in depth: the truncation above already stops at the first instruction
-                // isNonZkmClinitInsn() flags, but verify the surviving prefix independently too,
-                // in case a truncation edge case ever let something unsafe through.
-                if (!AsmUtils.isMethodBodySafeToExecute(clinitCopy, shadowInternalName)) {
-                    throw new SecurityException("zkm shadow <clinit> references a disallowed API");
-                }
+                clinitCopy.maxStack += 4;
+                clinitCopy.maxLocals += 4;
                 shadow.methods.add(clinitCopy);
             }
         }
 
-        // Fix interface INVOKESTATIC flags (shadow is a class, not an interface)
-        for (MethodNode m : shadow.methods) {
-            for (AbstractInsnNode i : m.instructions) {
-                if (i instanceof MethodInsnNode mi && mi.owner.equals(shadowInternalName) && mi.itf) {
-                    mi.itf = false;
-                }
-            }
-        }
-
-        // Pure-JDK synthetic shadow class only; COMPUTE_FRAMES is required by JVM verifier for V17 defineClass
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
-        shadow.accept(cw);
-        byte[] bytes = cw.toByteArray();
-
-        AsmUtils.MemClassLoader mcl = new AsmUtils.MemClassLoader(ZkmTransformer.class.getClassLoader());
-        Class<?> cls = mcl.define(shadowInternalName.replace('/', '.'), bytes);
-        Class.forName(cls.getName(), true, mcl);
-        return cls;
+        Sandbox box = new Sandbox(Map.of(shadowInternalName, shadow));
+        box.initialise(shadowInternalName);
+        return new Shadow(box, shadow);
     }
 
     private static MethodNode buildTruncatedZkmClinit(
@@ -858,7 +795,7 @@ public final class ZkmTransformer {
     private static boolean resolveIntOrLongOrStrIndy(
             MethodNode mn, InvokeDynamicInsnNode indy,
             Map<Integer, Long> longVarValues, String classKeyField, Long classKeyValue,
-            Method decryptMethod, int kind) throws Exception {
+            Decryptor decryptMethod, int kind) throws Exception {
 
         List<AbstractInsnNode> consumed = new ArrayList<>();
         AbstractInsnNode arg2End = skipNetZeroBackward(indy.getPrevious());
@@ -870,7 +807,7 @@ public final class ZkmTransformer {
         if (arg1 == null) return false;
         consumed.add(arg1Insn);
 
-        Object result = decryptMethod.invoke(null, arg1, arg2);
+        Object result = decryptMethod.call(arg1, arg2);
         AbstractInsnNode replacement;
         if (kind == 0) {
             replacement = AsmUtils.pushIntInsn((Integer) result);
@@ -889,7 +826,7 @@ public final class ZkmTransformer {
     private static boolean resolveMemberIndy(
             MethodNode mn, InvokeDynamicInsnNode indy,
             Map<Integer, Long> longVarValues, String classKeyField, Long classKeyValue,
-            Method shadowXor, Object[] shadowXorObjArr, String[] shadowXorStrArr,
+            Decryptor shadowXor, Object[] shadowXorObjArr, String[] shadowXorStrArr,
             Map<Integer, Integer> charToOpcode, Set<String> knownInterfaces) throws Exception {
 
         List<AbstractInsnNode> consumed = new ArrayList<>();
@@ -902,7 +839,7 @@ public final class ZkmTransformer {
         if (key1 == null) return false;
 
         int ch = indy.name.charAt(0);
-        int idx = (Integer) shadowXor.invoke(null, key1, key2);
+        int idx = (Integer) shadowXor.call(key1, key2);
         String descStr = shadowXorStrArr[idx];
         if (descStr == null) return false;
 
@@ -954,17 +891,16 @@ public final class ZkmTransformer {
         return true;
     }
 
-    private static String resolveClassName(long key, Method shadowXor, String[] strArr) throws Exception {
-        int idx = (Integer) shadowXor.invoke(null, key, 0L);
+    private static String resolveClassName(long key, Decryptor shadowXor, String[] strArr) throws Exception {
+        int idx = (Integer) shadowXor.call(key, 0L);
         return strArr[idx].replace('.', '/');
     }
 
-    private static String resolveClassDescriptor(long key, Method shadowXor, Object[] objArr, String[] strArr) throws Exception {
-        int idx = (Integer) shadowXor.invoke(null, key, 0L);
+    private static String resolveClassDescriptor(long key, Decryptor shadowXor, Object[] objArr, String[] strArr) throws Exception {
+        int idx = (Integer) shadowXor.call(key, 0L);
         Object obj = objArr[idx];
-        if (obj instanceof Class<?> c && c.isPrimitive()) {
-            return Type.getDescriptor(c);
-        }
+        String primitive = Sandbox.primitiveDescriptor(obj);
+        if (primitive != null) return primitive;
         String name = strArr[idx];
         if (name.startsWith("[")) {
             return name.replace('.', '/');
@@ -976,7 +912,7 @@ public final class ZkmTransformer {
         if (knownInterfaces.contains(internalName)) return true;
         if (internalName.startsWith("java/") || internalName.startsWith("javax/")) {
             try {
-                return Class.forName(internalName.replace('/', '.')).isInterface();
+                return Class.forName(internalName.replace('/', '.'), false, ClassLoader.getPlatformClassLoader()).isInterface();
             } catch (Throwable ignored) {}
         }
         return false;

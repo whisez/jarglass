@@ -9,44 +9,9 @@ import org.objectweb.asm.tree.*;
 import java.util.Map;
 import java.util.Set;
 
-/** Shared ASM bytecode helpers and isolated in-memory ClassLoaders for the deobfuscation pipeline. */
+/** Shared ASM bytecode helpers for the deobfuscation pipeline. */
 public final class AsmUtils {
     private AsmUtils() {}
-
-    /** Isolated ClassLoader for defining single synthetic shadow classes (pure JDK dependencies only). */
-    public static final class MemClassLoader extends ClassLoader {
-        public MemClassLoader(ClassLoader parent) {
-            super(parent);
-        }
-
-        public Class<?> define(String binaryName, byte[] bytes) {
-            return defineClass(binaryName, bytes, 0, bytes.length);
-        }
-    }
-
-    /**
-     * Isolated ClassLoader backed directly by the in-memory JAR entries map.
-     * Used by Stage 1 ({@link ZkmKeySolver}) to load only the pure-JDK ZKM key provider / map classes
-     * without writing temporary files or touching external Minecraft/mod dependencies.
-     */
-    public static final class MapClassLoader extends ClassLoader {
-        private final Map<String, byte[]> entries;
-
-        public MapClassLoader(Map<String, byte[]> entries, ClassLoader parent) {
-            super(parent);
-            this.entries = entries;
-        }
-
-        @Override
-        protected Class<?> findClass(String name) throws ClassNotFoundException {
-            String path = name.replace('.', '/') + ".class";
-            byte[] data = entries.get(path);
-            if (data == null) {
-                throw new ClassNotFoundException(name);
-            }
-            return defineClass(name, data, 0, data.length);
-        }
-    }
 
     public static AbstractInsnNode prevReal(AbstractInsnNode insn) {
         AbstractInsnNode cur = (insn == null) ? null : insn.getPrevious();
@@ -152,24 +117,13 @@ public final class AsmUtils {
     }
 
     /**
-     * Whether {@code owner} is a safe API surface for ZKM Shadow-class decrypt/xor helper bytecode
-     * to reference. This gates code that is NOT run through the fully sandboxed {@code Emulator}
-     * (step-limited, no file/network/reflection) but instead copied into a synthetic class and
-     * executed for real via {@link MemClassLoader} — so unlike the Emulator, a hole here is a real
-     * sandbox escape, not just a wrong constant-folding decision.
-     * <p>
-     * The obvious trap is a blanket {@code owner.startsWith("java/lang/")}: that string prefix also
-     * matches {@code java/lang/Runtime}, {@code java/lang/ProcessBuilder}, {@code java/lang/reflect/*}
-     * and {@code java/lang/invoke/*} — real sandbox-escape primitives that a maliciously crafted
-     * "decrypt helper" (one that merely matches the narrow descriptor+string-literal signature used
-     * to identify these methods) could call to do arbitrary damage the moment someone decompiles a
-     * hostile jar. Those are denied explicitly, ahead of the broader {@code java/lang/} allowance.
+     * API surface ZKM's own decrypt/xor/init code uses. Only a shape filter that tells where the ZKM prefix of a static
+     * initialiser ends; safety comes from {@link com.jarglass.engine.Sandbox}, which is the only thing that evaluates it.
      */
     public static boolean isAllowedZkmOwner(String owner, String selfInternalName) {
         return isAllowedZkmOwner(owner, java.util.Set.of(selfInternalName));
     }
 
-    /** As above, but trusting a whole SET of self-referential owners at once (see {@link #isMethodBodySafeToExecute(MethodNode, Set)}). */
     public static boolean isAllowedZkmOwner(String owner, Set<String> trustedOwners) {
         if (trustedOwners.contains(owner)) return true;
         if (owner.startsWith("[")) return true;
@@ -182,10 +136,6 @@ public final class AsmUtils {
     }
 
     private static boolean isDangerousJavaLangOwner(String owner) {
-        // Thread/ThreadGroup are NOT included here: Thread.currentThread()/getStackTrace() is a
-        // legitimate, common need (stack-trace-keyed decryptors key their cipher on the caller) —
-        // isMethodBodySafeToExecute() denies constructing a NEW Thread/ThreadGroup specifically
-        // instead, which is the actually dangerous operation (background/unsupervised execution).
         return owner.equals("java/lang/Runtime") || owner.equals("java/lang/ProcessBuilder")
                 || owner.equals("java/lang/Process") || owner.equals("java/lang/ProcessHandle")
                 || owner.equals("java/lang/ClassLoader") || owner.equals("java/lang/Module")
@@ -194,43 +144,6 @@ public final class AsmUtils {
                 || owner.startsWith("java/lang/reflect/") || owner.startsWith("java/lang/invoke/")
                 || owner.startsWith("java/lang/instrument/") || owner.startsWith("java/lang/module/")
                 || owner.startsWith("java/lang/management/");
-    }
-
-    /**
-     * Strict "is every instruction in this method body safe to really execute" check — used right
-     * before a ZKM Shadow helper method (DES/XOR decrypt, object-array init, UTF-8 decode) is copied
-     * into the loadable shadow class in {@link com.jarglass.engine.deobf.ZkmTransformer}. Unlike
-     * {@code isAllowedZkmOwner} alone (which only gates individual owners as callers already check
-     * them), this rejects the method outright if it contains ANY reference outside the allowlist, or
-     * an {@code invokedynamic} (an arbitrary bootstrap-method call), with no truncation / partial
-     * acceptance: a real ZKM-generated decrypt helper never needs anything this rejects, so any
-     * method that does is either not actually one of these helpers or has been tampered with.
-     */
-    public static boolean isMethodBodySafeToExecute(MethodNode mn, String selfInternalName) {
-        return isMethodBodySafeToExecute(mn, java.util.Set.of(selfInternalName));
-    }
-
-    /** As above, but trusting a whole SET of self-referential owners (e.g. ZkmKeySolver's provider/iface/mapHolder triad, which legitimately reference each other). */
-    public static boolean isMethodBodySafeToExecute(MethodNode mn, Set<String> trustedOwners) {
-        for (AbstractInsnNode insn : mn.instructions) {
-            if (insn instanceof InvokeDynamicInsnNode) return false;
-            if (insn instanceof MethodInsnNode mi && !isAllowedZkmOwner(mi.owner, trustedOwners)) return false;
-            if (insn instanceof FieldInsnNode fi && !isAllowedZkmOwner(fi.owner, trustedOwners)) return false;
-            if (insn instanceof TypeInsnNode ti) {
-                if (ti.getOpcode() == Opcodes.NEW && (ti.desc.equals("java/lang/Thread") || ti.desc.equals("java/lang/ThreadGroup"))) {
-                    return false; // read-only Thread introspection is allowed; spawning a new one is not
-                }
-                if (!isAllowedZkmOwner(ti.desc, trustedOwners)) return false;
-            }
-            if (insn instanceof LdcInsnNode ldc && ldc.cst instanceof Type t && t.getSort() == Type.OBJECT
-                    && !isAllowedZkmOwner(t.getInternalName(), trustedOwners)) return false;
-            if (insn instanceof MultiANewArrayInsnNode man) {
-                Type elem = Type.getType(man.desc);
-                while (elem.getSort() == Type.ARRAY) elem = elem.getElementType();
-                if (elem.getSort() == Type.OBJECT && !isAllowedZkmOwner(elem.getInternalName(), trustedOwners)) return false;
-            }
-        }
-        return true;
     }
 
     public static boolean isZkmFieldDesc(String desc) {

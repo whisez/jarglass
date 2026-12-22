@@ -3,8 +3,8 @@ package com.jarglass.engine.deobf;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import com.jarglass.engine.Sandbox;
+
 import java.util.*;
 
 /**
@@ -55,7 +55,7 @@ public final class ZkmKeySolver {
     /**
      * Auto-detects the ZKM central key provider and solves all class keys via a topological fixed-point loop.
      */
-    public static Result solve(Map<String, ClassNode> allClasses, Map<String, byte[]> rawEntries) {
+    public static Result solve(Map<String, ClassNode> allClasses) {
         Result res = new Result();
         KeyProviderInfo info = detectKeyProvider(allClasses);
         if (info == null) {
@@ -106,87 +106,42 @@ public final class ZkmKeySolver {
             return res;
         }
 
-        // Safety gate: unlike ZkmTransformer's Shadow mechanism (which copies hand-picked method
-        // bodies into a fresh synthetic class), this loads and runs the ORIGINAL class wholesale —
-        // including its real <clinit>, which the JVM runs unconditionally the moment any of its
-        // static methods is invoked below. detectKeyProvider() above only confirms a loose bytecode
-        // SHAPE (a specific descriptor pattern + call sequence, picked by frequency); it says nothing
-        // about what the class's <clinit> or the matched methods actually DO. A hostile jar crafted
-        // with a single class matching this shape — nothing else in the jar needs to — would have
-        // its <clinit> and every reflectively-invoked method run for real the moment someone tries to
-        // decompile it. Reject the whole attempt, leaving every class key unsolved (the caller already
-        // handles that gracefully), unless every one of those method bodies — and the <clinit> of each
-        // involved class — references nothing outside the tiny API surface this mechanism legitimately
-        // needs (itself, the key interface, the map holder, and safe JDK crypto/collection classes).
-        Set<String> trustedOwners = new HashSet<>(List.of(info.providerOwner, info.ifaceOwner));
-        if (info.mapHolderOwner != null) trustedOwners.add(info.mapHolderOwner);
-
-        ClassNode providerCn = allClasses.get(info.providerOwner);
-        ClassNode mapHolderCn = info.mapHolderOwner != null ? allClasses.get(info.mapHolderOwner) : null;
-        if (providerCn == null || !isClassBodySafe(providerCn, trustedOwners)
-                || (mapHolderCn != null && !isClassBodySafe(mapHolderCn, trustedOwners))) {
-            return res;
+        // The provider, its key objects and the shared table live inside the interpreter only.
+        Sandbox box = new Sandbox(allClasses);
+        String keyDesc = "(JJLjava/lang/Object;)L" + info.ifaceOwner + ";";
+        Map<?, ?> stateMap = null;
+        try {
+            if (info.mapHolderOwner != null && info.mapSingletonField != null && info.mapField != null) {
+                Object holder = box.staticField(info.mapHolderOwner, info.mapSingletonField);
+                stateMap = Sandbox.instanceField(holder, info.mapField) instanceof Map<?, ?> m ? m : null;
+            }
+        } catch (Sandbox.Failed ignored) {
+            // no table: every key is asked for once below
         }
 
-        try {
-            AsmUtils.MapClassLoader cl = new AsmUtils.MapClassLoader(rawEntries, ZkmKeySolver.class.getClassLoader());
-            Class<?> providerClass = cl.loadClass(info.providerOwner.replace('/', '.'));
-            Method getKeyMethod = providerClass.getDeclaredMethod(info.providerMethod, long.class, long.class, Object.class);
-            getKeyMethod.setAccessible(true);
-
-            Method keyFactory = info.providerKeyFactory != null
-                    ? providerClass.getDeclaredMethod(info.providerKeyFactory, long.class)
-                    : null;
-            if (keyFactory != null) keyFactory.setAccessible(true);
-
-            Map<?, ?> stateMap = null;
-            if (info.mapHolderOwner != null && info.mapSingletonField != null && info.mapField != null) {
-                Class<?> mapHolderClass = cl.loadClass(info.mapHolderOwner.replace('/', '.'));
-                Field singletonField = mapHolderClass.getDeclaredField(info.mapSingletonField);
-                singletonField.setAccessible(true);
-                Object holderInst = singletonField.get(null);
-                Field mapField = mapHolderClass.getDeclaredField(info.mapField);
-                mapField.setAccessible(true);
-                stateMap = (Map<?, ?>) mapField.get(holderInst);
-            }
-
-            if (keyFactory != null && stateMap != null) {
-                // Side-effect-free topological fixed-point loop
-                int round = 0;
-                while (!pending.isEmpty()) {
-                    round++;
-                    int unlocked = 0;
-                    Iterator<KeyEntry> it = pending.iterator();
-                    while (it.hasNext()) {
-                        KeyEntry ke = it.next();
-                        Object probeKey = keyFactory.invoke(null, ke.l1);
-                        if (stateMap.get(probeKey) != null) {
-                            Object keyObj = getKeyMethod.invoke(null, ke.l1, ke.l2, null);
-                            Method evalMethod = keyObj.getClass().getMethod(info.ifaceMethod, long.class);
-                            long key = (Long) evalMethod.invoke(keyObj, ke.l3);
-                            res.classKeys.put(ke.className, key);
-                            it.remove();
-                            unlocked++;
-                        }
+        boolean stateful = info.providerKeyFactory != null && stateMap != null;
+        boolean progress = true;
+        while (!pending.isEmpty() && progress) {
+            res.rounds++;
+            progress = false;
+            for (Iterator<KeyEntry> it = pending.iterator(); it.hasNext(); ) {
+                KeyEntry ke = it.next();
+                try {
+                    if (stateful) {
+                        // side-effect-free probe: asking for a key whose predecessor is missing would corrupt the table
+                        Object probe = box.call(info.providerOwner, info.providerKeyFactory, "(J)L" + info.ifaceOwner + ";", new Object[]{ke.l1}, null, null);
+                        if (stateMap.get(probe) == null) continue;
                     }
-                    if (unlocked == 0) break;
-                }
-                res.rounds = round;
-            } else {
-                // Fallback if non-stateful variant (no mapHolder found)
-                res.rounds = 1;
-                Iterator<KeyEntry> it = pending.iterator();
-                while (it.hasNext()) {
-                    KeyEntry ke = it.next();
-                    Object keyObj = getKeyMethod.invoke(null, ke.l1, ke.l2, null);
-                    Method evalMethod = keyObj.getClass().getMethod(info.ifaceMethod, long.class);
-                    long key = (Long) evalMethod.invoke(keyObj, ke.l3);
-                    res.classKeys.put(ke.className, key);
-                    it.remove();
+                    Object key = box.call(info.providerOwner, info.providerMethod, keyDesc, new Object[]{ke.l1, ke.l2, null}, null, null);
+                    if (box.callVirtual(info.ifaceOwner, info.ifaceMethod, "(J)J", key, ke.l3) instanceof Long v) {
+                        res.classKeys.put(ke.className, v);
+                        it.remove();
+                        progress = stateful;
+                    }
+                } catch (Sandbox.Failed | RuntimeException ignored) {
+                    // stays unsolved; the caller reports it
                 }
             }
-        } catch (Throwable ignored) {
-            // Leave remaining entries unsolved; caller reports metrics accurately
         }
 
         res.solved = res.classKeys.size();
@@ -285,13 +240,5 @@ public final class ZkmKeySolver {
 
         return new KeyProviderInfo(providerOwner, providerMethod, keyFactory,
                 ifaceOwner, ifaceMethod, mapHolderOwner, singletonField, mapField);
-    }
-
-    /** Every method (including {@code <clinit>}, which the JVM runs unconditionally on first real use) must be safe. */
-    private static boolean isClassBodySafe(ClassNode cn, Set<String> trustedOwners) {
-        for (MethodNode m : cn.methods) {
-            if (!AsmUtils.isMethodBodySafeToExecute(m, trustedOwners)) return false;
-        }
-        return true;
     }
 }

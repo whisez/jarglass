@@ -225,7 +225,7 @@ public final class DeobfPipeline {
         report.before = captureSnapshot(classes);
 
         // Stage 1: ZKM Stateful Central Key Table (Topological Fixed-Point)
-        ZkmKeySolver.Result keyResult = ZkmKeySolver.solve(classes, entries);
+        ZkmKeySolver.Result keyResult = ZkmKeySolver.solve(classes);
         report.zkmKeysTotal = keyResult.total;
         report.zkmKeysSolved = keyResult.solved;
         report.zkmKeysRemaining = keyResult.remaining;

@@ -1,6 +1,5 @@
 package com.jarglass.engine.deobf;
 
-import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.ClassRemapper;
@@ -8,8 +7,8 @@ import org.objectweb.asm.commons.SimpleRemapper;
 import org.objectweb.asm.tree.*;
 import org.objectweb.asm.tree.analysis.*;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import com.jarglass.engine.Sandbox;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -17,7 +16,7 @@ import java.util.*;
 /**
  * Stages 6–8:
  * <ul>
- *   <li>Stage 6: Allatori String XOR decryptor (shadow-class execution + 120-step stack-delta backward search
+ *   <li>Stage 6: Allatori String XOR decryptor (interpreted in {@link Sandbox} + 120-step stack-delta backward search
  *       + {@link StrConstInterpreter} data-flow analysis through {@code DUP_X1}/{@code SWAP}/locals/ternaries
  *       + StackTrace-keyed decryptor spoofing) + generic {@code Base64}/{@code StringBuilder} constant folding</li>
  *   <li>Stage 7: Fixed-point constant arithmetic folding ({@code int}, {@code long}, unary/binary ops & primitive casts)</li>
@@ -41,13 +40,11 @@ public final class AllatoriAndCleanupPass {
         public int deadFieldsRemoved;
     }
 
-    private record DecryptorHandle(Method method, Field callerClassField, Field callerMethodField) {
-        String invoke(String encrypted, String callerInternalName, String callerMethodName) throws Exception {
-            if (callerClassField != null && callerMethodField != null) {
-                callerClassField.set(null, callerInternalName.replace('/', '.'));
-                callerMethodField.set(null, callerMethodName);
-            }
-            return (String) method.invoke(null, encrypted);
+    private record DecryptorHandle(Sandbox box, String owner, String method) {
+        String invoke(String encrypted, String callerInternalName, String callerMethodName) throws Sandbox.Failed {
+            Object r = box.call(owner, method, "(Ljava/lang/String;)Ljava/lang/String;", new Object[]{encrypted}, callerInternalName, callerMethodName);
+            if (r instanceof String s) return s;
+            throw new IllegalStateException("decryptor returned no text");
         }
     }
 
@@ -58,22 +55,15 @@ public final class AllatoriAndCleanupPass {
         Map<String, DecryptorHandle> allatoriDecryptors = new HashMap<>();
         Map<String, MethodNode> allatoriMethodNodes = new HashMap<>();
         Map<String, ClassNode> allatoriOwnerNodes = new HashMap<>();
-        int shadowId = 0;
 
         for (ClassNode cn : classes.values()) {
             for (MethodNode mn : cn.methods) {
                 if ((mn.access & Opcodes.ACC_STATIC) == 0 || !mn.desc.equals("(Ljava/lang/String;)Ljava/lang/String;")) continue;
                 int kind = classifyAllatoriDecryptor(mn);
-                // classifyAllatoriDecryptor is a loose structural match (IXOR + char[] + charAt + new
-                // String(char[]) ANYWHERE in the method) — trivial for a hand-crafted malicious jar to
-                // satisfy while also carrying unrelated payload instructions in the same method body.
-                // Unlike the sandboxed Emulator, buildAllatoriShadow below genuinely EXECUTES this
-                // method's bytecode via a real ClassLoader + reflection, so gate it the same way the
-                // ZKM shadow path is gated: reject outright if it references anything outside the tiny
-                // API surface a real Allatori string-xor decryptor ever needs.
-                if (kind > 0 && AsmUtils.isMethodBodySafeToExecute(mn, cn.name)) {
+                // a loose structural match: whatever else the method does simply aborts in the sandbox
+                if (kind > 0) {
                     try {
-                        DecryptorHandle h = buildAllatoriShadow(cn, mn, ++shadowId, kind == 2);
+                        DecryptorHandle h = buildAllatoriShadow(cn, mn);
                         String key = cn.name + "." + mn.name;
                         allatoriDecryptors.put(key, h);
                         allatoriMethodNodes.put(key, mn);
@@ -465,79 +455,23 @@ public final class AllatoriAndCleanupPass {
         return usesStackTrace ? 2 : 1;
     }
 
-    private static DecryptorHandle buildAllatoriShadow(ClassNode cn, MethodNode mn, int id, boolean spoofStackTrace) throws Exception {
-        String shadowName = "allatorishadow/A_" + id;
-        ClassNode shadow = new ClassNode();
-        shadow.version = Opcodes.V17;
-        shadow.access = Opcodes.ACC_PUBLIC;
-        shadow.name = shadowName;
-        shadow.superName = "java/lang/Object";
-
-        if (spoofStackTrace) {
-            shadow.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "__caller_cls", "Ljava/lang/String;", null, ""));
-            shadow.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "__caller_mth", "Ljava/lang/String;", null, ""));
-            // Helper method: public static StackTraceElement[] __fakeStack()
-            MethodNode fakeStack = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "__fakeStack", "()[Ljava/lang/StackTraceElement;", null, null);
-            fakeStack.instructions.add(new InsnNode(Opcodes.ICONST_3));
-            fakeStack.instructions.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/StackTraceElement"));
-            for (int idx = 0; idx < 3; idx++) {
-                fakeStack.instructions.add(new InsnNode(Opcodes.DUP));
-                fakeStack.instructions.add(new InsnNode(Opcodes.ICONST_0 + idx));
-                fakeStack.instructions.add(new TypeInsnNode(Opcodes.NEW, "java/lang/StackTraceElement"));
-                fakeStack.instructions.add(new InsnNode(Opcodes.DUP));
-                if (idx == 0) {
-                    fakeStack.instructions.add(new LdcInsnNode(cn.name.replace('/', '.')));
-                    fakeStack.instructions.add(new LdcInsnNode(mn.name));
-                } else {
-                    fakeStack.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, shadowName, "__caller_cls", "Ljava/lang/String;"));
-                    fakeStack.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, shadowName, "__caller_mth", "Ljava/lang/String;"));
-                }
-                fakeStack.instructions.add(new InsnNode(Opcodes.ACONST_NULL));
-                fakeStack.instructions.add(new InsnNode(Opcodes.ICONST_M1));
-                fakeStack.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, "java/lang/StackTraceElement", "<init>",
-                        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V", false));
-                fakeStack.instructions.add(new InsnNode(Opcodes.AASTORE));
-            }
-            fakeStack.instructions.add(new InsnNode(Opcodes.ARETURN));
-            shadow.methods.add(fakeStack);
-        }
-
-        ClassNode tmpIn = new ClassNode();
-        tmpIn.version = Opcodes.V17;
-        tmpIn.name = cn.name;
-        tmpIn.superName = "java/lang/Object";
-        tmpIn.methods.add(mn);
-
-        ClassNode tmpOut = new ClassNode();
-        tmpIn.accept(new ClassRemapper(tmpOut, new SimpleRemapper(cn.name, shadowName)));
-        MethodNode copy = tmpOut.methods.get(0);
-        copy.access = Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC;
-        copy.name = "decrypt";
+    /** A copy of the class that holds only the decryptor, so an unrelated static initialiser cannot get in its way. */
+    private static DecryptorHandle buildAllatoriShadow(ClassNode cn, MethodNode mn) {
+        MethodNode copy = AsmUtils.remapMethod(mn, cn.name, new SimpleRemapper(Map.of()));
         copy.localVariables = null;
-
         for (AbstractInsnNode insn : copy.instructions.toArray()) {
             // Replace any dead ZKM GETSTATIC <classKey> J with LCONST_0
             if (insn instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.GETSTATIC && fi.desc.equals("J")) {
-                copy.instructions.insertBefore(fi, new InsnNode(Opcodes.LCONST_0));
-                copy.instructions.remove(fi);
-            } else if (spoofStackTrace && insn instanceof MethodInsnNode mi
-                    && mi.name.equals("getStackTrace") && mi.desc.equals("()[Ljava/lang/StackTraceElement;")) {
-                copy.instructions.insertBefore(mi, new InsnNode(Opcodes.POP));
-                copy.instructions.insertBefore(mi, new MethodInsnNode(Opcodes.INVOKESTATIC, shadowName, "__fakeStack", "()[Ljava/lang/StackTraceElement;", false));
-                copy.instructions.remove(mi);
+                copy.instructions.set(fi, new InsnNode(Opcodes.LCONST_0));
             }
         }
+        ClassNode shadow = new ClassNode();
+        shadow.version = Opcodes.V17;
+        shadow.access = Opcodes.ACC_PUBLIC;
+        shadow.name = cn.name;
+        shadow.superName = "java/lang/Object";
         shadow.methods.add(copy);
-
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
-        shadow.accept(cw);
-        AsmUtils.MemClassLoader mcl = new AsmUtils.MemClassLoader(AllatoriAndCleanupPass.class.getClassLoader());
-        Class<?> cls = mcl.define(shadowName.replace('/', '.'), cw.toByteArray());
-        Method m = cls.getDeclaredMethod("decrypt", String.class);
-        m.setAccessible(true);
-        Field fCls = spoofStackTrace ? cls.getDeclaredField("__caller_cls") : null;
-        Field fMth = spoofStackTrace ? cls.getDeclaredField("__caller_mth") : null;
-        return new DecryptorHandle(m, fCls, fMth);
+        return new DecryptorHandle(new Sandbox(Map.of(cn.name, shadow)), cn.name, copy.name);
     }
 
     // ================================================================== Generic Base64 & StringBuilder Folding
