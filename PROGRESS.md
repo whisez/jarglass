@@ -144,6 +144,16 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 
 Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 
+## Faz 4: sağlamlık
+
+- Takılan sınıf gerçekten durdurulur. Vineflower'ın kendi süre sınırı `Thread.stop()` kullanıyordu ve Java 20+'da çalışmıyordu; derlemede Vineflower, CFR ve Procyon'a durdurma noktası ekleniyor.
+- Tek kötü sınıf işi bitirmez, başka decompiler'a bırakılır. Bellek biterse, bellek ayrılamazsa ya da Java çökerse neden yazılır ve iş bir kez yeniden denenir.
+- Uygulama kapanınca ya da öldürülünce `java.exe` kalmaz (eski Vineflower dahil; gerçek Electron'da denendi).
+- Bozuk ve yarım arşiv, sahte ve aynı adlı girdi, zip slip, zip bombası, a/A, CON/AUX/NUL, 207 karakterlik Türkçe yol, iç içe jar (5 kat, 2000 adet) ve multi-release test edildi.
+- "Java belleği" ayarı kaydedilip komut satırına geçiyor (`heapGb=4` → `-Xmx4g`).
+- 34 JUnit ve 17 node testi eklendi.
+- Emin olunmayan: 150 sn'lik sessizlik sınırının çok büyük jar'da yanlış alarm verip vermediği.
+
 ## Faz 5: akıllı decompiler zinciri
 
 - `CompileRepair`: her dosya bellekte javac ile derlenir. Hatalı metot önce küçük düzeltmeyle (düşen tür dönüşümü, `super()` sırası), sonra CFR, Procyon, Vineflower 1.10 ve JD-Core çıktısıyla denenir. Derlenen hiçbir şey yüklenmez, çalıştırılmaz.
