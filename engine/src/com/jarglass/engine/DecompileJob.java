@@ -765,16 +765,17 @@ public final class DecompileJob {
         System.gc();
         Out.progress("remap", total, total, null);
         if (pipelineReport.hasActivity()) {
+            int allatori = pipelineReport.allatoriDecrypted + pipelineReport.allatoriFailed;
             Out.ok(String.format(Locale.ROOT,
                     "Bytecode Deobfuscation Motoru: ZKM anahtar %d/%d (%d tur), Shadow %d (hata: %d), invokedynamic %d çözüldü (kalan: %d), "
-                            + "Aşama-1/Enum metin %d, sahte try/catch %d, Allatori %d/%d (%.2f%%), sabit katlama %d, ölü <clinit> %d+%d, "
+                            + "Aşama-1/Enum metin %d, sahte try/catch %d, Allatori %s, sabit katlama %d, ölü <clinit> %d+%d, "
                             + "Unicode yeniden adlandırma %d sınıf / %d metot / %d alan",
                     pipelineReport.zkmKeysSolved, pipelineReport.zkmKeysTotal, pipelineReport.zkmKeyRounds,
                     pipelineReport.shadowLoaded, pipelineReport.shadowFailed,
                     pipelineReport.totalIndyResolved(), pipelineReport.indyRemaining,
                     pipelineReport.stage1StringsInlined, pipelineReport.fakeTryCatchRemoved,
-                    pipelineReport.allatoriDecrypted, pipelineReport.allatoriDecrypted + pipelineReport.allatoriFailed,
-                    pipelineReport.allatoriSuccessRate(), pipelineReport.constantsFolded,
+                    allatori == 0 ? "gerek yok" : String.format(Locale.ROOT, "%d/%d (%.2f%%)", pipelineReport.allatoriDecrypted, allatori, pipelineReport.allatoriSuccessRate()),
+                    pipelineReport.constantsFolded,
                     pipelineReport.deadClinitsRemoved, pipelineReport.deadDesBlocksBypassed,
                     pipelineReport.unicodeClassesRenamed, pipelineReport.unicodeMethodsRenamed, pipelineReport.unicodeFieldsRenamed));
         }

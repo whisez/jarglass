@@ -172,6 +172,15 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 
 **Sınırlar:** Minecraft ya da Kotlin kütüphanesi yanında değilse derleyici o dosyaları ölçemez (fabric örneğinde 19/20, kotlin'de 35/52 dosya); bunlarda seçim eski puanlamayla yapılır. Küçük jar'da işlem 2-3 kat uzadı.
 
+## Faz 6: deobfuscation
+
+- 10 adım; sırası değişir, tek tek kapanır (Ayarlar). Sınıfı bozan adım o sınıf için geri alınır.
+- Yeni adımlar: gizlenmiş çağrılar, sabit hesap ve sahte koşul, düzleştirilmiş akış, sabit adlı reflection, köprü metot adları.
+- Sonuç ve tarama ekranında adım sonuçları, kapalı kasa uyarısı, "Gerek yok" ibaresi. Kasa kapalıysa kalite puanı 0.
+- korumali (tek koşu, Faz 5 etkisi dahil): hatalı metot 180/363 → 6/283, yeniden derlenen 13/24 → 20/23, metin 207 → 214/216. Deobf sonrası sınıflar 113/113 aynı davranıyor.
+- Temiz jar'larda (duz, gson, kotlin) hiçbir sınıf değişmiyor. 23 yeni birim testi.
+- Sınırlar: yalnız Radon VM çözülür. Şifreli kasa açılamaz, çünkü jar kodu çalıştırılmaz. korumali'de 3 sınıf hâlâ derlenmiyor. Reflection adımı yalnız üretilmiş örnekle denendi.
+
 ## Paralel dallar
 
 Faz 4, 6, 7 ve 8 ayrı dallarda (`faz4`, `faz6`, `faz7`, `faz8`); `gelistirme` dalına henüz birleştirilmedi. Sonra Faz 9 (hız) ve Faz 10 (kapanış).
