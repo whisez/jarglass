@@ -245,7 +245,7 @@ function showEmptyFile() {
   $('#crumbs').innerHTML = '<span class="muted">Bir dosya seç</span>';
   $('#codeMeta').textContent = '';
   $('#code').onscroll = null;
-  $('#code').innerHTML = `<div class="code-placeholder">${icon('filecode')}<span>Soldan bir dosya seç</span><small>Tek tık önizler, çift tık sekmede tutar. Ctrl+tık bir adın tanımına götürür.</small></div>`;
+  $('#code').innerHTML = `<div class="code-placeholder"><div class="code-stage" data-scene-anchor></div>${icon('filecode')}<span>Soldan bir dosya seç</span><small>Tek tık önizler, çift tık sekmede tutar. Ctrl+tık bir adın tanımına götürür.</small></div>`;
   renderTabs();
   syncFileButtons();
   if (B.list?.nodes) B.list.refresh();

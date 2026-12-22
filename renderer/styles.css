@@ -342,6 +342,14 @@ mark { background: var(--code-hit); color: inherit; border-radius: 3px; }
 .code, .log { font-variant-ligatures: none; }
 .code-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--text-2); font-family: var(--font); padding: var(--s4); text-align: center; }
 .code-placeholder svg { width: 34px; height: 34px; }
+/* Kod Gezgini'nde 3B sahne: dosya açık değilken net, kod okunurken arkada hafifçe görünür */
+.code-stage { flex: 0 1 46%; width: 100%; }
+html:not([data-scene="off"]) #browser .code-pane { background: transparent; backdrop-filter: none; }
+html:not([data-scene="off"]) #browser .code-head { background: var(--panel); }
+html:not([data-scene="off"]) #browser .code { background: color-mix(in srgb, var(--code-bg) 84%, transparent); }
+html:not([data-scene="off"]) #browser .code:has(.code-stage) { background: none; }
+html:not([data-scene="off"]) #browser .code-stage ~ :is(span, small) { background: color-mix(in srgb, var(--panel-solid) 88%, transparent); border-radius: var(--r-m); padding: 6px 14px; }
+html[data-scene="off"] .code-stage { display: none; }
 .vsizer { position: relative; min-width: 100%; }
 .vwin { position: absolute; left: 0; top: 0; min-width: 100%; will-change: transform; }
 .l { display: flex; height: 21px; line-height: 21px; }

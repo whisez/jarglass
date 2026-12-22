@@ -18,7 +18,7 @@ module.exports={run:async({js,size,shot,sleep,wc})=>{
   await js(`document.querySelector('#segTheme [data-v=dark]').click()`);await sleep(300);
   await js(`go('home')`);await size(1366,768);await d.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});await sleep(400);
   ok('azaltilmis hareket: kare yok',await fr()===0);await d.sendCommand('Emulation.setEmulatedMedia',{features:[]});await sleep(400);ok('normale dondu',await fr()>20);
-  await js(`openBrowser(${JSON.stringify(OUT)},'gson')`);await sleep(1500);ok('kod ekraninda durdu',await fr()===0);
+  await js(`openBrowser(${JSON.stringify(OUT)},'gson')`);await sleep(1500);{const k=await fr();ok('kod ekraninda yari hizda '+k,k>5&&k<=40);}
   await key('P',['control']);ok('Ctrl+P',await js(`document.activeElement.id`)==='treeSearch');
   await key('F',['control','shift']);await js(`document.activeElement.value='registerTypeAdapter';document.activeElement.dispatchEvent(new Event('input'));0`);for(let i=0;i<40&&!await js(`document.querySelectorAll('#tree .res-item').length`);i++)await sleep(250);
   ok('Ctrl+Shift+F sonuc',await js(`document.querySelectorAll('#tree .res-item').length`)>0);await shot('tum-kaynakta-ara');

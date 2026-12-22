@@ -1,6 +1,6 @@
 // 3D arka plan: bloklardan bir vadinin üstünde duran, cam katmanlı bir küp ("jar"). Açıldıkça içindeki küçük küpler
 // (sınıflar) dışarı çıkar, vadideki bloklar da ilerleme kadar yanar.
-// app.js -> window.jgScene durumunu okur. Pencere arkadayken, kod okunurken ya da kapalıyken hiçbir kare çizilmez.
+// app.js -> window.jgScene durumunu okur. Pencere arkadayken ya da kapalıyken hiçbir kare çizilmez; Kod Gezgini'nde yarı hızda çizilir.
 import * as THREE from './vendor/three.module.min.js';
 
 const host = document.getElementById('sceneHost');
@@ -439,14 +439,14 @@ function loop(now) {
   raf = requestAnimationFrame(loop);
   if (R.day !== light.matches) paint();
   if (now < R.due - 1) return;                       // 144 Hz ekranda da en fazla 60 kare
-  R.due = Math.max(R.due + FRAME, now);
+  R.due = Math.max(R.due + (S.coding ? FRAME * 2 : FRAME), now); // kod okunurken yarı hız: kaydırma akıcı kalsın
   const dt = R.last ? (now - R.last) / 1000 : FRAME / 1000;
   R.last = now;
   if (accentKey() !== R.accentKey && now - (R.painted || 0) > 1500) { R.painted = now; paint(); }
   draw(Math.min(dt, 0.1));
 
   // 1 saniyelik ortalama; art arda iki kötü ölçümde bir basamak in
-  if (dt > 0.5) { R.sampleN = 0; return; }
+  if (dt > 0.5 || S.coding) { R.sampleN = 0; return; }
   if (!R.sampleN++) { R.sampleT = now; return; }
   if (now - R.sampleT >= 1000) {
     stats.fps = Math.round((R.sampleN - 1) * 1000 / (now - R.sampleT));
@@ -485,8 +485,6 @@ function sync(redraw = false) {
     paint();
   }
   if (R.top !== top) { R.top = top; setLevel(top); }
-  // kod okunurken sahne tamamen kapanır
-  if (S.coding) { stop(); R.canvas.style.opacity = '0'; return; }
   if (document.hidden) { stop(); return; }
   if (document.hasFocus() && !still()) { start(); return; }
   // tek kare: hareketsiz modda durum değişince, arka plandayken yalnız tuval boşsa
@@ -498,7 +496,7 @@ const pointer = { x: 0, y: 0 };
 addEventListener('pointermove', (e) => { pointer.x = (e.clientX / innerWidth) * 2 - 1; pointer.y = (e.clientY / innerHeight) * 2 - 1; }, { passive: true });
 addEventListener('jg:scene', () => {
   // çalışırken saniyede onlarca ilerleme olayı gelir; döngü zaten okuyor
-  if (raf && S.mode === 'run' && !S.coding && S.quality !== 'off' && R.quality === S.quality) return;
+  if (raf && S.mode === 'run' && S.quality !== 'off' && R.quality === S.quality) return;
   if (R) R.quality = S.quality;
   sync();
 });
