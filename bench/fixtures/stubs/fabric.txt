@@ -1,0 +1,49 @@
+# Fabric loader and Fabric API, outlines only.
+
+package net.fabricmc.api;
+public interface ModInitializer { void onInitialize(); }
+public interface ClientModInitializer { void onInitializeClient(); }
+public enum EnvType { CLIENT, SERVER }
+@Retention(RetentionPolicy.CLASS)
+public @interface Environment { EnvType value(); }
+
+package net.fabricmc.loader.api;
+public interface FabricLoader { static FabricLoader getInstance() { return null; } Path getConfigDir(); boolean isModLoaded(String id); }
+
+package net.fabricmc.fabric.api.event;
+public abstract class Event<T> { public abstract void register(T listener); public abstract T invoker(); }
+
+package net.fabricmc.fabric.api.event.lifecycle.v1;
+public final class ServerTickEvents {
+    public static final Event<EndTick> END_SERVER_TICK = null;
+    public interface EndTick { void onEndTick(MinecraftServer s); }
+}
+
+package net.fabricmc.fabric.api.command.v2;
+public interface CommandRegistrationCallback {
+    Event<CommandRegistrationCallback> EVENT = null;
+    void register(CommandDispatcher<CommandSourceStack> d, Object access, Object environment);
+}
+
+package net.fabricmc.fabric.api.client.rendering.v1;
+public interface HudRenderCallback { Event<HudRenderCallback> EVENT = null; void onHudRender(GuiGraphics g, DeltaTracker t); }
+
+package net.fabricmc.fabric.api.client.event.lifecycle.v1;
+public final class ClientTickEvents {
+    public static final Event<EndTick> END_CLIENT_TICK = null;
+    public interface EndTick { void onEndTick(Minecraft m); }
+}
+
+package net.fabricmc.fabric.api.networking.v1;
+public interface PayloadTypeRegistry<B extends FriendlyByteBuf> {
+    <T extends CustomPacketPayload> Object register(CustomPacketPayload.Type<T> t, StreamCodec<? super B, T> c);
+    static PayloadTypeRegistry<RegistryFriendlyByteBuf> playC2S() { return null; }
+}
+public final class ServerPlayNetworking {
+    public static native <T extends CustomPacketPayload> boolean registerGlobalReceiver(CustomPacketPayload.Type<T> t, PlayPayloadHandler<T> h);
+    public interface PlayPayloadHandler<T extends CustomPacketPayload> { void receive(T payload, Context c); }
+    public interface Context { ServerPlayer player(); }
+}
+
+package net.fabricmc.fabric.api.client.networking.v1;
+public final class ClientPlayNetworking { public static native void send(CustomPacketPayload p); }

@@ -1,0 +1,119 @@
+# Minecraft Forge 47 (1.20.1), outlines only.
+
+package net.minecraftforge.api.distmarker;
+public enum Dist { CLIENT, DEDICATED_SERVER }
+@Retention(RetentionPolicy.RUNTIME)
+public @interface OnlyIn { Dist value(); }
+
+package net.minecraftforge.common;
+public class MinecraftForge { public static final IEventBus EVENT_BUS = null; }
+public class ForgeConfigSpec {
+    public static class Builder {
+        public native Builder push(String s);
+        public native Builder pop();
+        public native Builder comment(String s);
+        public native Builder comment(String... s);
+        public native IntValue defineInRange(String path, int def, int min, int max);
+        public native DoubleValue defineInRange(String path, double def, double min, double max);
+        public native BooleanValue define(String path, boolean def);
+        public native <T> Pair<T, ForgeConfigSpec> configure(Function<Builder, T> f);
+    }
+    public static class ConfigValue<T> implements Supplier<T> { public native T get(); }
+    public static class IntValue extends ConfigValue<Integer> {}
+    public static class DoubleValue extends ConfigValue<Double> {}
+    public static class BooleanValue extends ConfigValue<Boolean> {}
+}
+
+package org.apache.commons.lang3.tuple;
+public abstract class Pair<L, R> { public native L getLeft(); public native R getRight(); }
+
+package net.minecraftforge.common.capabilities;
+public abstract class Capability<T> { public native <R> LazyOptional<R> orEmpty(Capability<R> c, LazyOptional<T> o); }
+public interface ICapabilityProvider { <T> LazyOptional<T> getCapability(Capability<T> c, Direction side); }
+public class ForgeCapabilities { public static final Capability<IEnergyStorage> ENERGY = null; }
+
+package net.minecraftforge.common.util;
+public class LazyOptional<T> {
+    public static native <T> LazyOptional<T> of(NonNullSupplier<T> s);
+    public static native <T> LazyOptional<T> empty();
+    public native void invalidate();
+    public native <X> LazyOptional<X> cast();
+    public native void ifPresent(NonNullConsumer<? super T> c);
+}
+public interface NonNullSupplier<T> { T get(); }
+public interface NonNullConsumer<T> { void accept(T t); }
+
+package net.minecraftforge.energy;
+public interface IEnergyStorage { int receiveEnergy(int max, boolean simulate); int extractEnergy(int max, boolean simulate); int getEnergyStored(); int getMaxEnergyStored(); boolean canExtract(); boolean canReceive(); }
+public class EnergyStorage implements IEnergyStorage {
+    protected int energy, capacity;
+    public EnergyStorage(int capacity) {}
+    public EnergyStorage(int capacity, int receive, int extract) {}
+    public native int receiveEnergy(int max, boolean simulate);
+    public native int extractEnergy(int max, boolean simulate);
+    public native int getEnergyStored();
+    public native int getMaxEnergyStored();
+    public native boolean canExtract();
+    public native boolean canReceive();
+}
+
+package net.minecraftforge.eventbus.api;
+public interface IEventBus { void register(Object o); <T extends Event> void addListener(Consumer<T> c); }
+public class Event { public native boolean isCanceled(); public native void setCanceled(boolean b); }
+@Retention(RetentionPolicy.RUNTIME)
+public @interface SubscribeEvent { EventPriority priority() default EventPriority.NORMAL; boolean receiveCanceled() default false; }
+public enum EventPriority { HIGHEST, HIGH, NORMAL, LOW, LOWEST }
+
+package net.minecraftforge.event;
+public class TickEvent extends Event {
+    public enum Phase { START, END }
+    public final Phase phase = null;
+    public static class PlayerTickEvent extends TickEvent { public final Player player = null; }
+}
+public class RegisterCommandsEvent extends Event { public native CommandDispatcher<CommandSourceStack> getDispatcher(); }
+
+package net.minecraftforge.event.entity.living;
+public class LivingHurtEvent extends Event {
+    public native LivingEntity getEntity();
+    public native DamageSource getSource();
+    public native float getAmount();
+    public native void setAmount(float f);
+}
+
+package net.minecraftforge.fml.common;
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Mod {
+    String value();
+    @Retention(RetentionPolicy.RUNTIME)
+    @interface EventBusSubscriber { String modid() default ""; Dist[] value() default {Dist.CLIENT, Dist.DEDICATED_SERVER}; Bus bus() default Bus.FORGE; enum Bus { FORGE, MOD } }
+}
+
+package net.minecraftforge.fml.javafmlmod;
+public class FMLJavaModLoadingContext { public static native FMLJavaModLoadingContext get(); public native IEventBus getModEventBus(); }
+
+package net.minecraftforge.fml.event.lifecycle;
+public class FMLCommonSetupEvent extends Event { public native CompletableFuture<Void> enqueueWork(Runnable r); }
+
+package net.minecraftforge.network;
+public class NetworkRegistry { public static native SimpleChannel newSimpleChannel(ResourceLocation id, Supplier<String> version, Predicate<String> client, Predicate<String> server); }
+public class NetworkEvent { public static class Context { public native CompletableFuture<Void> enqueueWork(Runnable r); public native ServerPlayer getSender(); public native void setPacketHandled(boolean b); } }
+
+package net.minecraftforge.network.simple;
+public class SimpleChannel {
+    public native <M> void registerMessage(int id, Class<M> c, BiConsumer<M, FriendlyByteBuf> enc, Function<FriendlyByteBuf, M> dec, BiConsumer<M, Supplier<NetworkEvent.Context>> h);
+    public native <M> void sendToServer(M m);
+}
+
+package net.minecraftforge.registries;
+public class DeferredRegister<T> {
+    public static native <B> DeferredRegister<B> create(IForgeRegistry<B> r, String modid);
+    public native <I extends T> RegistryObject<I> register(String name, Supplier<? extends I> s);
+    public native void register(IEventBus bus);
+}
+public final class RegistryObject<T> implements Supplier<T> { public native T get(); public native boolean isPresent(); public native ResourceLocation getId(); }
+public interface IForgeRegistry<V> {}
+public class ForgeRegistries {
+    public static final IForgeRegistry<Block> BLOCKS = null;
+    public static final IForgeRegistry<Item> ITEMS = null;
+    public static final IForgeRegistry<BlockEntityType<?>> BLOCK_ENTITY_TYPES = null;
+}

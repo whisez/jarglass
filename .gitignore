@@ -12,3 +12,5 @@ _build_done.txt
 _build_jarglass.bat
 _build.log
 ui-shots/
+bench/work/
+bench/yerel.json

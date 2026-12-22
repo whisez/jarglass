@@ -1,0 +1,6 @@
+# gson is annotated with these; without them no gson class could be compiled again.
+
+package com.google.errorprone.annotations;
+public @interface CanIgnoreReturnValue {}
+public @interface CheckReturnValue {}
+public @interface InlineMe { String replacement(); String[] imports() default {}; String[] staticImports() default {}; }

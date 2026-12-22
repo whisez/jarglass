@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "rubymod",
+  "version": "1.2.0",
+  "name": "Ruby Mod",
+  "description": "Benchmark mod: never meant to be played.",
+  "authors": ["JarGlass"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["sample.fabric.RubyMod"],
+    "client": ["sample.fabric.client.RubyClient"]
+  },
+  "mixins": ["rubymod.mixins.json"],
+  "accessWidener": "rubymod.accesswidener",
+  "depends": { "fabricloader": ">=0.16.0", "minecraft": "1.21.1", "java": ">=21", "fabric-api": "*" },
+  "jars": [{ "file": "META-INF/jars/rubylib-1.0.0.jar" }]
+}

@@ -55,7 +55,11 @@ npm install
 npm run dev        # motoru derler ve uygulamayı açar
 npm run dist       # motor + gömülü JRE + Windows kurulum dosyası
 npm run test:engine   # JUnit 5 regresyon testleri
+npm run bench         # çıktı kalitesi, süre ve RAM ölçümü; kayıtlı tabanla karşılaştırır
 ```
+
+Ölçüm, örnek jar'ları motora verip çıkan kaynakları motordan bağımsız bir denetleyiciyle puanlar: çözülen sınıf, hatalı metot,
+yeniden derlenme, derlenen kodun aynı davranıp davranmadığı, süre ve en yüksek RAM. Set, tanımlar ve seçenekler: [bench/README.md](bench/README.md).
 
 Yapı:
 
@@ -65,6 +69,7 @@ Yapı:
 - `electron/` — ana süreç + preload
 - `renderer/` — arayüz (HTML/CSS/JS)
 - `scripts/` — motor, JRE ve ikon üretim betikleri
+- `bench/` — ölçüm: örnek programlar, örnek jar'lar, denetleyici ve taban sonuçlar
 
 Motor tek başına da kullanılabilir:
 

@@ -1,0 +1,85 @@
+# Outlines of the libraries both loaders ship with.
+
+package com.mojang.brigadier;
+public interface Message { String getString(); }
+public interface Command<S> { int SINGLE_SUCCESS = 1; int run(CommandContext<S> c) throws CommandSyntaxException; }
+public class CommandDispatcher<S> { public native Object register(LiteralArgumentBuilder<S> b); }
+
+package com.mojang.brigadier.context;
+public class CommandContext<S> { public native S getSource(); public native <V> V getArgument(String name, Class<V> c); }
+
+package com.mojang.brigadier.builder;
+public abstract class ArgumentBuilder<S, T extends ArgumentBuilder<S, T>> {
+    public native T then(ArgumentBuilder<S, ?> a);
+    public native T executes(Command<S> c);
+    public native T requires(Predicate<S> p);
+}
+public class LiteralArgumentBuilder<S> extends ArgumentBuilder<S, LiteralArgumentBuilder<S>> {}
+public class RequiredArgumentBuilder<S, T> extends ArgumentBuilder<S, RequiredArgumentBuilder<S, T>> {
+    public native RequiredArgumentBuilder<S, T> suggests(SuggestionProvider<S> p);
+}
+
+package com.mojang.brigadier.arguments;
+public interface ArgumentType<T> {}
+public class IntegerArgumentType implements ArgumentType<Integer> {
+    public static native IntegerArgumentType integer(int min, int max);
+    public static native int getInteger(CommandContext<?> c, String name);
+}
+public class StringArgumentType implements ArgumentType<String> {
+    public static native StringArgumentType word();
+    public static native String getString(CommandContext<?> c, String name);
+}
+
+package com.mojang.brigadier.suggestion;
+public interface SuggestionProvider<S> { CompletableFuture<Suggestions> getSuggestions(CommandContext<S> c, SuggestionsBuilder b) throws CommandSyntaxException; }
+public class Suggestions {}
+public class SuggestionsBuilder {
+    public native SuggestionsBuilder suggest(String s);
+    public native String getRemaining();
+    public native CompletableFuture<Suggestions> buildFuture();
+}
+
+package com.mojang.brigadier.exceptions;
+public class CommandSyntaxException extends Exception {}
+public class SimpleCommandExceptionType { public SimpleCommandExceptionType(Message m) {} public native CommandSyntaxException create(); }
+
+package com.mojang.datafixers.types;
+public abstract class Type<A> {}
+
+package com.mojang.datafixers.util;
+public interface Function3<T1, T2, T3, R> { R apply(T1 a, T2 b, T3 c); }
+
+package io.netty.buffer;
+public abstract class ByteBuf {}
+
+package org.slf4j;
+public interface Logger { void info(String s, Object... args); void warn(String s, Object... args); void error(String s, Throwable t); }
+public final class LoggerFactory { public static native Logger getLogger(String n); }
+
+package org.spongepowered.asm.mixin;
+@Retention(RetentionPolicy.CLASS) @Target(ElementType.TYPE)
+public @interface Mixin { Class<?>[] value() default {}; String[] targets() default {}; int priority() default 1000; }
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Shadow {}
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Unique {}
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Final {}
+
+package org.spongepowered.asm.mixin.injection;
+@Retention(RetentionPolicy.RUNTIME)
+public @interface At { String value(); String target() default ""; int ordinal() default -1; }
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Inject { String[] method(); At[] at(); boolean cancellable() default false; }
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Redirect { String[] method(); At at(); }
+@Retention(RetentionPolicy.RUNTIME)
+public @interface ModifyVariable { String[] method(); At at(); boolean argsOnly() default false; }
+
+package org.spongepowered.asm.mixin.injection.callback;
+public class CallbackInfo { public native void cancel(); public native boolean isCancelled(); }
+public class CallbackInfoReturnable<R> extends CallbackInfo { public native R getReturnValue(); public native void setReturnValue(R r); }
+
+package org.spongepowered.asm.mixin.gen;
+@Retention(RetentionPolicy.RUNTIME)
+public @interface Accessor { String value() default ""; }

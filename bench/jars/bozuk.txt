@@ -1,0 +1,16 @@
+kanarya: crc	yanlış CRC
+kanarya: sifreli-bayrak	yerel başlıkta sahte "şifreli" bayrağı
+kanarya: sahte-klasor	adı / ile biten sınıf (klasör gibi)
+kanarya: kucuk-a	a.class ve A.class (küçük)
+kanarya: buyuk-a	a.class ve A.class (büyük)
+kanarya: con	Windows'ta yasak ad: CON
+kanarya: aux	Windows'ta yasak ad: aux
+kanarya: uzun-ad	224 harflik sınıf adı
+kanarya: derin-paket	90 kat paket
+kanarya: yanlis-yer	yanlış klasörde duran sınıf
+kanarya: turkce	Türkçe harfli ad
+kanarya: zip-slip	klasör dışına çıkmaya çalışan girdi adı
+kanarya: anahtar-kelime	adı Java anahtar kelimesi olan sınıf
+kanarya: tekrarli	aynı adla iki girdi (ikincisi çöp)
+kanarya: yarim-metot	bir metodu geçersiz, diğeri sağlam sınıf
+kanarya: gelecek	bilinmeyen sınıf sürümü (99)

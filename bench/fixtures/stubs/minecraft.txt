@@ -1,0 +1,483 @@
+# Compile-only outlines written for this benchmark: signatures without any game code.
+# "@21 " lines belong to Minecraft 1.21.1, "@20 " lines to 1.20.1, the rest to both.
+# Every type may use every package listed in the stub files (imports are added by the builder).
+
+package net.minecraft;
+public enum ChatFormatting { RED, GOLD, GRAY, AQUA, GREEN, BOLD }
+
+package net.minecraft.core;
+public class Vec3i implements Comparable<Vec3i> {
+    public Vec3i(int x, int y, int z) {}
+    public native int getX();
+    public native int getY();
+    public native int getZ();
+    public native double distSqr(Vec3i o);
+    public native int compareTo(Vec3i o);
+    public native Vec3i above();
+    public native Vec3i offset(int x, int y, int z);
+    public native Vec3i relative(Direction d);
+}
+public class BlockPos extends Vec3i {
+    public static final BlockPos ZERO = null;
+    @21 public static final StreamCodec<ByteBuf, BlockPos> STREAM_CODEC = null;
+    public BlockPos(int x, int y, int z) { super(x, y, z); }
+    public native long asLong();
+    public native BlockPos above();
+    public native BlockPos below();
+    public native BlockPos offset(int x, int y, int z);
+    public native BlockPos relative(Direction d);
+    public native BlockPos immutable();
+    public static native Iterable<BlockPos> betweenClosed(BlockPos a, BlockPos b);
+}
+public enum Direction {
+    DOWN, UP, NORTH, SOUTH, WEST, EAST;
+    public native Direction getOpposite();
+    public native int getStepX();
+    public native int getStepY();
+    public native int getStepZ();
+}
+public interface Registry<T> {
+    ResourceLocation getKey(T v);
+    @21 static <V, T extends V> T register(Registry<V> r, ResourceLocation id, T v) { return v; }
+}
+public interface DefaultedRegistry<T> extends Registry<T> {}
+public interface Holder<T> { T value(); }
+@21 public interface HolderLookup<T> { interface Provider {} }
+
+package net.minecraft.core.registries;
+public class BuiltInRegistries {
+    public static final DefaultedRegistry<Block> BLOCK = null;
+    public static final DefaultedRegistry<Item> ITEM = null;
+    public static final Registry<BlockEntityType<?>> BLOCK_ENTITY_TYPE = null;
+}
+
+package net.minecraft.core.particles;
+public interface ParticleOptions {}
+public class SimpleParticleType implements ParticleOptions {}
+public class ParticleTypes {
+    public static final SimpleParticleType FLAME = null;
+    public static final SimpleParticleType HAPPY_VILLAGER = null;
+}
+
+package net.minecraft.sounds;
+public class SoundEvent {}
+public class SoundEvents {
+    public static final SoundEvent ANVIL_LAND = null;
+    public static final SoundEvent EXPERIENCE_ORB_PICKUP = null;
+}
+public enum SoundSource { BLOCKS, PLAYERS }
+
+package net.minecraft.util;
+public interface RandomSource {
+    int nextInt(int bound);
+    float nextFloat();
+    double nextDouble();
+}
+
+package net.minecraft.resources;
+public final class ResourceLocation {
+    @20 public ResourceLocation(String ns, String path) {}
+    @21 public static native ResourceLocation fromNamespaceAndPath(String ns, String path);
+    public native String getPath();
+    public native String getNamespace();
+}
+
+package net.minecraft.nbt;
+public interface Tag {}
+public class CompoundTag implements Tag {
+    public CompoundTag() {}
+    public native void putInt(String k, int v);
+    public native void putString(String k, String v);
+    public native void putBoolean(String k, boolean v);
+    public native int getInt(String k);
+    public native String getString(String k);
+    public native boolean getBoolean(String k);
+    public native boolean contains(String k);
+    public native CompoundTag getCompound(String k);
+    public native Tag put(String k, Tag v);
+}
+
+package net.minecraft.network.chat;
+public interface Component extends Message {
+    static MutableComponent literal(String s) { return null; }
+    static MutableComponent translatable(String s) { return null; }
+    static MutableComponent translatable(String s, Object... args) { return null; }
+}
+public class MutableComponent implements Component {
+    public native String getString();
+    public native MutableComponent append(String s);
+    public native MutableComponent append(Component c);
+    public native MutableComponent withStyle(ChatFormatting f);
+}
+
+package net.minecraft.network;
+public class FriendlyByteBuf extends ByteBuf {
+    public native FriendlyByteBuf writeVarInt(int v);
+    public native int readVarInt();
+    public native FriendlyByteBuf writeUtf(String s);
+    public native String readUtf();
+    public native FriendlyByteBuf writeBlockPos(BlockPos p);
+    public native BlockPos readBlockPos();
+}
+@21 public class RegistryFriendlyByteBuf extends FriendlyByteBuf {}
+
+package net.minecraft.network.codec;
+@21 public interface StreamCodec<B, V> {
+@21     static <B, C, T1, T2> StreamCodec<B, C> composite(StreamCodec<? super B, T1> a, Function<C, T1> ga, StreamCodec<? super B, T2> b, Function<C, T2> gb, BiFunction<T1, T2, C> f) { return null; }
+@21     static <B, C, T1, T2, T3> StreamCodec<B, C> composite(StreamCodec<? super B, T1> a, Function<C, T1> ga, StreamCodec<? super B, T2> b, Function<C, T2> gb, StreamCodec<? super B, T3> c, Function<C, T3> gc, Function3<T1, T2, T3, C> f) { return null; }
+@21     default <O> StreamCodec<B, O> map(Function<? super V, ? extends O> to, Function<? super O, ? extends V> from) { return null; }
+@21 }
+@21 public interface ByteBufCodecs {
+@21     StreamCodec<ByteBuf, Integer> VAR_INT = null;
+@21     StreamCodec<ByteBuf, String> STRING_UTF8 = null;
+@21     StreamCodec<ByteBuf, Boolean> BOOL = null;
+@21 }
+
+package net.minecraft.network.protocol.common.custom;
+@21 public interface CustomPacketPayload {
+@21     Type<? extends CustomPacketPayload> type();
+@21     record Type<T extends CustomPacketPayload>(ResourceLocation id) {}
+@21 }
+
+package net.minecraft.commands;
+public interface CommandSource { void sendSystemMessage(Component c); }
+public interface SharedSuggestionProvider { boolean hasPermission(int level); }
+public class CommandSourceStack implements SharedSuggestionProvider {
+    public native boolean hasPermission(int level);
+    public native ServerPlayer getPlayerOrException() throws CommandSyntaxException;
+    public native MinecraftServer getServer();
+    public native void sendSuccess(Supplier<Component> c, boolean broadcast);
+    public native void sendFailure(Component c);
+}
+public class Commands {
+    public static native LiteralArgumentBuilder<CommandSourceStack> literal(String s);
+    public static native <T> RequiredArgumentBuilder<CommandSourceStack, T> argument(String s, ArgumentType<T> t);
+}
+
+package net.minecraft.server;
+public abstract class MinecraftServer {
+    private int tickCount;
+    public native PlayerList getPlayerList();
+    public native int getTickCount();
+    public native void tickServer(BooleanSupplier hasTime);
+}
+
+package net.minecraft.server.players;
+public abstract class PlayerList {
+    public native List<ServerPlayer> getPlayers();
+    public native void broadcastSystemMessage(Component c, boolean overlay);
+}
+
+package net.minecraft.server.level;
+public class ServerLevel extends Level {
+    public native MinecraftServer getServer();
+    public native <T extends ParticleOptions> int sendParticles(T p, double x, double y, double z, int n, double dx, double dy, double dz, double speed);
+}
+public class ServerPlayer extends Player {
+    public native boolean isCreative();
+    public native ServerLevel serverLevel();
+    public native void sendSystemMessage(Component c);
+}
+
+package net.minecraft.world;
+public interface Nameable { Component getName(); }
+public enum InteractionHand { MAIN_HAND, OFF_HAND }
+public enum InteractionResult {
+    SUCCESS, CONSUME, PASS, FAIL;
+    public static native InteractionResult sidedSuccess(boolean client);
+}
+public class InteractionResultHolder<T> {
+    public static native <T> InteractionResultHolder<T> success(T t);
+    public static native <T> InteractionResultHolder<T> pass(T t);
+    public static native <T> InteractionResultHolder<T> fail(T t);
+    public static native <T> InteractionResultHolder<T> sidedSuccess(T t, boolean client);
+}
+
+package net.minecraft.world.damagesource;
+public class DamageSource {
+    public native Entity getEntity();
+    public native String getMsgId();
+}
+
+package net.minecraft.world.effect;
+public class MobEffect {}
+public class MobEffectInstance {
+    @20 public MobEffectInstance(MobEffect e, int ticks, int level) {}
+    @21 public MobEffectInstance(Holder<MobEffect> e, int ticks, int level) {}
+}
+public class MobEffects {
+    @20 public static final MobEffect NIGHT_VISION = null;
+    @20 public static final MobEffect GLOWING = null;
+    @21 public static final Holder<MobEffect> NIGHT_VISION = null;
+    @21 public static final Holder<MobEffect> GLOWING = null;
+}
+
+package net.minecraft.world.entity;
+public abstract class Entity implements Nameable, EntityAccess, CommandSource {
+    public int tickCount;
+    public native Level level();
+    public final native double getX();
+    public final native double getY();
+    public final native double getZ();
+    public native Vec3 position();
+    public native BlockPos blockPosition();
+    public final native Vec3 getEyePosition();
+    public native Vec3 getLookAngle();
+    public final native void discard();
+    public native boolean isShiftKeyDown();
+    public native Component getName();
+    public native void sendSystemMessage(Component c);
+    public native void tick();
+}
+public abstract class LivingEntity extends Entity {
+    protected int lastHurtByPlayerTime;
+    public native void heal(float amount);
+    public native float getHealth();
+    public native void setHealth(float h);
+    public native boolean hurt(DamageSource s, float amount);
+    public final native float getMaxHealth();
+    public native ItemStack getItemInHand(InteractionHand h);
+    public native ItemStack getMainHandItem();
+    public final native boolean addEffect(MobEffectInstance e);
+    public native void tick();
+}
+
+package net.minecraft.world.entity.item;
+public class ItemEntity extends Entity {
+    public ItemEntity(Level l, double x, double y, double z, ItemStack s) {}
+    public native ItemStack getItem();
+}
+
+package net.minecraft.world.entity.player;
+public class Abilities { public boolean flying; public boolean mayfly; }
+public class Inventory {
+    public native boolean add(ItemStack s);
+    public native int getContainerSize();
+    public native ItemStack getItem(int slot);
+}
+public abstract class Player extends LivingEntity {
+    public native Inventory getInventory();
+    public native Abilities getAbilities();
+    public native void displayClientMessage(Component c, boolean overlay);
+    public abstract boolean isCreative();
+    public native ItemCooldowns getCooldowns();
+}
+
+package net.minecraft.world.item;
+public class Item implements ItemLike {
+    public Item(Properties p) {}
+    public native Item asItem();
+    public native InteractionResultHolder<ItemStack> use(Level l, Player p, InteractionHand h);
+    @20 public native void appendHoverText(ItemStack s, Level l, List<Component> lines, TooltipFlag f);
+    @21 public native void appendHoverText(ItemStack s, TooltipContext c, List<Component> lines, TooltipFlag f);
+    @21 public interface TooltipContext {}
+    public static class Properties {
+        public Properties() {}
+        public native Properties stacksTo(int n);
+        public native Properties fireResistant();
+    }
+}
+public class BlockItem extends Item { public BlockItem(Block b, Item.Properties p) { super(p); } }
+public class Items {
+    public static final Item DIAMOND = null;
+    public static final Item EMERALD = null;
+}
+public class ItemCooldowns {
+    public native boolean isOnCooldown(Item i);
+    public native void addCooldown(Item i, int ticks);
+}
+public final class ItemStack {
+    public static final ItemStack EMPTY = null;
+    public ItemStack(ItemLike i) {}
+    public ItemStack(ItemLike i, int n) {}
+    public native boolean isEmpty();
+    public native boolean is(Item i);
+    public native Item getItem();
+    public native ItemStack copy();
+    public native int getCount();
+    public native void setCount(int n);
+    public native void shrink(int n);
+    public native void grow(int n);
+    @20 public native CompoundTag getOrCreateTag();
+}
+public interface TooltipFlag { boolean isAdvanced(); }
+
+package net.minecraft.world.level.entity;
+public interface EntityAccess { BlockPos blockPosition(); }
+
+package net.minecraft.world.level;
+public interface ItemLike { Item asItem(); }
+public interface BlockGetter {
+    BlockEntity getBlockEntity(BlockPos p);
+    BlockState getBlockState(BlockPos p);
+}
+public interface LevelReader extends BlockGetter {}
+public interface LevelWriter {
+    boolean setBlock(BlockPos p, BlockState s, int flags, int depth);
+    default boolean setBlock(BlockPos p, BlockState s, int flags) { return false; }
+    default boolean addFreshEntity(Entity e) { return false; }
+}
+public interface EntityGetter {
+    default <T extends Entity> List<T> getEntitiesOfClass(Class<T> c, AABB box) { return null; }
+    default <T extends Entity> List<T> getEntitiesOfClass(Class<T> c, AABB box, Predicate<? super T> p) { return null; }
+}
+public interface LevelAccessor extends LevelReader, LevelWriter, EntityGetter {
+    default void scheduleTick(BlockPos p, Block b, int delay) {}
+    RandomSource getRandom();
+}
+public abstract class Level implements LevelAccessor, AutoCloseable {
+    public final RandomSource random = null;
+    public final boolean isClientSide = random == null;
+    public native boolean isClientSide();
+    public native void close();
+    public native boolean setBlock(BlockPos p, BlockState s, int flags, int depth);
+    public native boolean setBlock(BlockPos p, BlockState s, int flags);
+    public native BlockState getBlockState(BlockPos p);
+    public native BlockEntity getBlockEntity(BlockPos p);
+    public native RandomSource getRandom();
+    public native void playSound(Player p, BlockPos at, SoundEvent e, SoundSource s, float volume, float pitch);
+    public native void addParticle(ParticleOptions o, double x, double y, double z, double dx, double dy, double dz);
+    public native long getGameTime();
+}
+
+package net.minecraft.world.level.block;
+public class SoundType { public static final SoundType STONE = null; public static final SoundType AMETHYST = null; }
+public class Blocks { public static final Block AIR = null; public static final Block STONE = null; public static final Block FIRE = null; }
+public class Block extends BlockBehaviour implements ItemLike {
+    protected final StateDefinition<Block, BlockState> stateDefinition = null;
+    public Block(BlockBehaviour.Properties p) { super(p); }
+    public native Item asItem();
+    public static native VoxelShape box(double a, double b, double c, double d, double e, double f);
+    public static native void popResource(Level l, BlockPos p, ItemStack s);
+    protected native void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> b);
+    protected final native void registerDefaultState(BlockState s);
+    public final native BlockState defaultBlockState();
+}
+public interface EntityBlock {
+    BlockEntity newBlockEntity(BlockPos p, BlockState s);
+    default <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level l, BlockState s, BlockEntityType<T> t) { return null; }
+}
+
+package net.minecraft.world.level.block.state;
+public abstract class BlockBehaviour {
+    public BlockBehaviour(Properties p) {}
+    @20 public native void neighborChanged(BlockState s, Level l, BlockPos p, Block b, BlockPos from, boolean moved);
+    @20 public native void onRemove(BlockState s, Level l, BlockPos p, BlockState now, boolean moved);
+    @20 public native InteractionResult use(BlockState s, Level l, BlockPos p, Player who, InteractionHand h, BlockHitResult hit);
+    @20 public native VoxelShape getShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext c);
+    @20 public native void tick(BlockState s, ServerLevel l, BlockPos p, RandomSource r);
+    @21 protected native void neighborChanged(BlockState s, Level l, BlockPos p, Block b, BlockPos from, boolean moved);
+    @21 protected native void onRemove(BlockState s, Level l, BlockPos p, BlockState now, boolean moved);
+    @21 protected native InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player who, BlockHitResult hit);
+    @21 protected native VoxelShape getShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext c);
+    @21 protected native void tick(BlockState s, ServerLevel l, BlockPos p, RandomSource r);
+    public static class Properties {
+        public static native Properties of();
+        public native Properties strength(float hardness, float resistance);
+        public native Properties strength(float both);
+        public native Properties lightLevel(ToIntFunction<BlockState> f);
+        public native Properties noOcclusion();
+        public native Properties randomTicks();
+        public native Properties requiresCorrectToolForDrops();
+        public native Properties sound(SoundType s);
+    }
+    public abstract static class BlockStateBase extends StateHolder<Block, BlockState> {
+        public native Block getBlock();
+        public native boolean isAir();
+        public native boolean is(Block b);
+    }
+}
+public class BlockState extends BlockBehaviour.BlockStateBase {}
+public abstract class StateHolder<O, S> {
+    public native <T extends Comparable<T>> S cycle(Property<T> p);
+    public native <T extends Comparable<T>> T getValue(Property<T> p);
+    public native <T extends Comparable<T>, V extends T> S setValue(Property<T> p, V v);
+}
+public class StateDefinition<O, S extends StateHolder<O, S>> {
+    public native S any();
+    public static class Builder<O, S extends StateHolder<O, S>> { public native Builder<O, S> add(Property<?>... p); }
+}
+
+package net.minecraft.world.level.block.state.properties;
+public abstract class Property<T extends Comparable<T>> {}
+public class BooleanProperty extends Property<Boolean> { public static native BooleanProperty create(String s); }
+public class IntegerProperty extends Property<Integer> { public static native IntegerProperty create(String s, int min, int max); }
+
+package net.minecraft.world.level.block.entity;
+public abstract class BlockEntity {
+    protected Level level;
+    protected final BlockPos worldPosition = null;
+    public BlockEntity(BlockEntityType<?> t, BlockPos p, BlockState s) {}
+    @20 public native void load(CompoundTag t);
+    @20 protected native void saveAdditional(CompoundTag t);
+    @21 protected native void loadAdditional(CompoundTag t, HolderLookup.Provider p);
+    @21 protected native void saveAdditional(CompoundTag t, HolderLookup.Provider p);
+    public native void setChanged();
+    public native BlockState getBlockState();
+}
+public interface BlockEntityTicker<T extends BlockEntity> { void tick(Level l, BlockPos p, BlockState s, T t); }
+public class BlockEntityType<T extends BlockEntity> {
+    public interface BlockEntitySupplier<T extends BlockEntity> { T create(BlockPos p, BlockState s); }
+    public static final class Builder<T extends BlockEntity> {
+        public static native <T extends BlockEntity> Builder<T> of(BlockEntitySupplier<? extends T> f, Block... b);
+        public native BlockEntityType<T> build(Type<?> t);
+    }
+}
+
+package net.minecraft.world.phys;
+public class Vec3 {
+    public static final Vec3 ZERO = null;
+    public final double x = hash(), y = hash(), z = hash();
+    private static native double hash();
+    public Vec3(double x, double y, double z) {}
+    public native Vec3 normalize();
+    public native double dot(Vec3 o);
+    public native Vec3 subtract(Vec3 o);
+    public native Vec3 add(Vec3 o);
+    public native Vec3 add(double x, double y, double z);
+    public native double distanceTo(Vec3 o);
+    public native Vec3 scale(double k);
+    public native double length();
+}
+public class AABB {
+    public AABB(BlockPos p) {}
+    public native AABB inflate(double r);
+}
+public abstract class HitResult { public native Vec3 getLocation(); }
+public class BlockHitResult extends HitResult {
+    public native BlockPos getBlockPos();
+    public native Direction getDirection();
+}
+
+package net.minecraft.world.phys.shapes;
+public abstract class VoxelShape {}
+public final class Shapes { public static native VoxelShape block(); public static native VoxelShape or(VoxelShape a, VoxelShape... more); }
+public interface CollisionContext {}
+
+package net.minecraft.client;
+public class Minecraft {
+    public final Font font = null;
+    public ClientLevel level;
+    public LocalPlayer player;
+    public static native Minecraft getInstance();
+}
+public class KeyMapping {
+    public KeyMapping(String name, int key, String category) {}
+    public native boolean consumeClick();
+}
+@21 public interface DeltaTracker { float getGameTimeDeltaPartialTick(boolean paused); }
+
+package net.minecraft.client.gui;
+public class Font { public final int lineHeight = Integer.getInteger("x"); public native int width(String s); }
+public class GuiGraphics {
+    public native int guiWidth();
+    public native int guiHeight();
+    public native void fill(int x0, int y0, int x1, int y1, int argb);
+    public native int drawString(Font f, String s, int x, int y, int argb);
+}
+
+package net.minecraft.client.multiplayer;
+public class ClientLevel extends Level {}
+
+package net.minecraft.client.player;
+public class LocalPlayer extends Player { public native boolean isCreative(); }

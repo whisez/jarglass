@@ -9,8 +9,9 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 | 0 Keşif | bitti |
 | 1 Arayüz | bitti |
 | Ara iş: jar kodu çalıştırılmıyor | bitti |
-| 2 Çalışma ekranı | bitti, kullanıcı onayı bekleniyor |
-| 3-10 | başlamadı |
+| 2 Çalışma ekranı | bitti |
+| 3 Ölçüm | bitti |
+| 4-10 | başlamadı |
 
 ## Faz 0 — bulgular
 
@@ -87,13 +88,58 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 - `scripts/ui-check/gezgin.cjs`: `PART=gezgin` 31 kontrol (koyu, açık ve karartılmış kopyada), `PART=iptal` (12.000 sınıflık yapay jar), `PART=ek` (dışa aktarma, fark, motorun öldürülmesi). Hepsi geçti. `etiketler.cjs` 882 kontrol, 0 hata; `kisayollar.cjs` 19/19.
 - Paketlenmiş klasör (`electron-builder --win dir`) açıldı; asar içindeki arama işçisi ve gömülü Java çalıştı. NSIS kurulum dosyası üretilmedi.
 
+## Faz 3 — biten
+
+- **Tek komut:** `npm run bench` (hızlı set, ~1 dk) ve `npm run bench:tam`. Ölçülerin tanımı ve seçenekler: `bench/README.md`.
+- **Set:** 12 küçük jar, 3 büyük kitaplık, isteğe bağlı yerel jar'lar. Örnek programların kaynağı `bench/fixtures`; Minecraft/Fabric/Forge tarafı elle yazılmış boş tanımlar, oyundan dosya alınmadı.
+- **Denetleyici** (`bench/tools/Check.java`) motorun söylediğine bakmaz: javac + bytecode karşılaştırması + kendi test programlarımızı çözümden önce ve sonra çalıştırıp satır karşılaştırma. İncelenen jar'ların kodu yine çalıştırılmaz.
+- **Denetleyicinin sınavı:** `npm run test:bench`, 15 senaryo / 127 kontrol. Özgün kaynaklar %100 alıyor, bilerek bozulan kopyalarda tam o hata bulunuyor.
+- JVM ayarları `electron/java-args.js` dosyasına taşındı; uygulama ve ölçüm aynı ayarları kullanıyor.
+
+**Taban** (Faz 2 sonu motoru, Java 25, `-Xmx4g`; süre ve RAM ortanca):
+
+| Jar | Çözülen sınıf | Hatalı metot | Yeniden derlenen | Aynı davranış | Süre | RAM |
+|---|---|---|---|---|---|---|
+| duz | 21/21 (%100,0) | 2/262 (%0,8) | 19/21 (%90,5) | 105/116 | 2,3 sn | 374 MB |
+| modern | 17/19 (%89,5) | 13/302 (%4,3) | 11/19 (%57,9) | 88/91 | 5,3 sn | 499 MB |
+| kotlin | 46/47 (%97,9) | 62/343 (%18,1) | 15/47 (%31,9) | 68/68 | 5,4 sn | 445 MB |
+| fabric | 21/22 (%95,5) | 3/124 (%2,4) | 19/22 (%86,4) | – | 5,6 sn | 452 MB |
+| icice | 15/22 (%68,2) | 57/124 (%46,0) | 4/22 (%18,2) | – | 4,9 sn | 420 MB |
+| forge | 13/13 (%100,0) | 0/59 (%0,0) | 13/13 (%100,0) | – | 2,1 sn | 364 MB |
+| adsiz | 79/82 (%96,3) | 106/341 (%31,1) | 14/82 (%17,1) | 114/116 | 2,8 sn | 387 MB |
+| korumali | 1/22 (%4,5) | 411/412 (%99,8) | 1/22 (%4,5) | 43/113 | 18,6 sn | 1762 MB |
+| kasa | 0/21 (%0,0) | 262/262 (%100,0) | – | 0/113 | 1,6 sn | 266 MB |
+| bozuk | 20/21 (%95,2) | 23/262 (%8,8) | 17/21 (%81,0) | – | 4,0 sn | 459 MB |
+| kesik | 9/13 (%69,2) | 26/168 (%15,5) | 8/10 (%80,0) | – | 2,7 sn | 415 MB |
+| gson | 79/79 (%100,0) | 16/921 (%1,7) | 66/79 (%83,5) | – | 4,5 sn | 601 MB |
+| jdcore | 396/396 (%100,0) | 13/3719 (%0,3) | 384/396 (%97,0) | – | 11,1 sn | 1757 MB |
+| javaparser | 556/558 (%99,6) | 138/8218 (%1,7) | 537/558 (%96,2) | – | 18,7 sn | 2003 MB |
+| buyuk | 2793/2795 (%99,9) | 355/32750 (%1,1) | 2595/2770 (%93,7), 25 ölçülemez | – | 99,7 sn | 2878 MB |
+| fabric-api | 929/929 (%100,0) | 3/5290 (%0,1) | 84/127 (%66,1), 802 ölçülemez | – | 32,1 sn | 585 MB |
+| kotlin-meta | 203/205 (%99,0) | 295/3733 (%7,9) | 123/205 (%60,0) | – | 13,6 sn | 1203 MB |
+| minecraft | 5007/5021 (%99,7) | 7920/67448 (%11,7) | 2506/4997 (%50,2), 24 ölçülemez | – | 234,9 sn | 4024 MB |
+
+**Takılan yerlerin nedenleri** (çıktı ile özgün kaynak yan yana okunarak bulundu):
+
+| Neden | Etki | Faz |
+|---|---|---|
+| Kodu yalnız iç içe jar'da olan modda isim şeması aranmıyor | icice 700, fabric-api 19.812 ham isim | 4/7 |
+| Gizli `invokedynamic` çağrıları ve sayı havuzları çözülmüyor, rapor "kalan: 0" diyor | korumali 1/22 sınıf | 6 |
+| Kasa (şifreli paket) açılamayınca başarı gibi raporlanıyor | kasa | 6 |
+| Bir bozuk sınıf Vineflower'ı bütün jar için durduruyor | bozuk, kesik | 4 |
+| `a`/`A`, `CON`, 224 harfli ad, `../` girdisi, sürüm 99 | bozuk 12/16 | 4 |
+| `inlineClinitHelpers` temiz jar'da da çalışıp gerçek metodu `static {}` içine taşıyor | javaparser | 6 |
+| Düşen tür dönüşümleri, genel tür çıkarımı, `super()` önündeki Kotlin kontrolleri | modern, gson, kotlin, minecraft | 5 |
+| İç içe record kalıplı switch çözülemiyor | modern, fabric | 5 |
+| Bitiş aşaması (rapor, zip) büyük jar'da sürenin dörtte biri ve üstü | buyuk, fabric-api | 9 |
+| JarProtector: lambda içeren sınıfta `AbstractMethodError` (koruma tarafı, dokunulmadı) | korumali 113 satırdan 1'i | – |
+
 ## Bilinen hatalar (sonraki fazlara)
 - Tanıma git kaynak metninden tip çıkarır; tipi bulamazsa aday listesi gösterir. "Obfuscated adları yeniden adlandır" açıkken üye adları dizinle uyuşmayabilir (denenmedi).
 - gson çıktısı hâlâ derlenmiyor: 17 tip hatası, çoğu generic çıkarımı (Faz 5/8).
 - Kesik/bozuk JAR'dan kurtarılan sınıflar gösteriliyor ama "dosya eksik" uyarısı yok (Faz 4).
 - Zip bomb sınırı, sınıf düzeyinde süre sınırı ve `ExitOnOutOfMemoryError` duruyor (Faz 4).
 - Güvenlik raporu, çözülecek bir şey yokken "%100" yazıyor (Faz 6).
-- Koşular arası küçük çıktı farkı araştırılmadı (Faz 3).
 - Yalnız gson ve yapay jar'larla denendi; gerçek bir Minecraft moduyla Faz 2 ekranları denenmedi. Müzik oynatıcısı gerçek şarkıyla denenmedi.
 
-Sıradaki adım: onay sonrası Faz 3 (ölçüm seti ve tek komutluk benchmark).
+Sıradaki adım: onay sonrası Faz 4 (sağlamlık).

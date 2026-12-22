@@ -3,3 +3,7 @@ renderer/vendor/** -text
 engine/lib/*.jar binary
 engine/legacy/*.jar binary
 engine/test-lib/*.jar binary
+# Benchmark: the jars are frozen inputs, and the same sources have to give the same bytes on every machine.
+bench/jars/** -text
+bench/lib/*.jar binary
+bench/fixtures/** text eol=lf

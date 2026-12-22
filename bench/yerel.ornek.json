@@ -1,0 +1,9 @@
+[
+  {
+    "id": "modum",
+    "label": "Kendi modum 1.2.3",
+    "file": "C:/jarlar/modum-1.2.3.jar",
+    "libraries": ["C:/jarlar/minecraft-named.jar"],
+    "limit": 900
+  }
+]
