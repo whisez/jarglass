@@ -42,6 +42,7 @@ function bindBrowser() {
   $('#tabs').addEventListener('auxclick', (e) => { const el = e.target.closest('.tab'); if (el && e.button === 1) { e.preventDefault(); closeTab(B.tabs[el.dataset.i]); } });
   $('#tabs').addEventListener('dblclick', (e) => { const el = e.target.closest('.tab'); if (el) { B.tabs[el.dataset.i].pinned = true; renderTabs(); } });
   $('#tabs').addEventListener('wheel', (e) => { if (e.deltaY) $('#tabs').scrollLeft += e.deltaY; }, { passive: true });
+  wireModInfo();
   const code = $('#code');
   code.addEventListener('click', onCodeClick);
   code.addEventListener('contextmenu', (e) => { if (setCaret(e)) { e.preventDefault(); openMenu(e.clientX, e.clientY, codeMenu()); } });
@@ -68,6 +69,7 @@ function bindBrowser() {
 function explorerKey(e) {
   if (currentView() !== 'browser' || !B.root) return false;
   if (e.altKey && !e.ctrlKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { travel(e.key === 'ArrowLeft' ? -1 : 1); return true; }
+  if (e.key === 'F2') { if (!$('#miOverlay').classList.contains('show')) renameAtCaret(); return true; }
   if (e.key === 'F12') { if (e.shiftKey) findUsages(); else goToDefinition(); return true; }
   if (e.ctrlKey && e.key === 'Tab' && B.tabs.length > 1) {
     const i = B.tabs.indexOf(B.tab);
@@ -317,7 +319,7 @@ async function showTab(tab, line = 0) {
 function renderCrumbs(rel) {
   const parts = rel.split('/');
   const src = parts.findIndex((p, i) => /^java\d*$/.test(p) && parts[i - 1] === 'main');
-  const crumbs = src >= 0 && parts.length - src > 2 ? [parts.slice(src + 1, -1).join('.'), parts[parts.length - 1]] : parts;
+  const crumbs = src >= 0 ? [parts.slice(src + 1, -1).join('.'), parts[parts.length - 1]].filter(Boolean) : parts;
   $('#crumbs').title = rel;
   $('#crumbs').innerHTML = crumbs.map((c, i) => (i === crumbs.length - 1 ? `<b>${esc(c)}</b>` : `<span>${esc(c)}</span>${icon('chevron')}`)).join('');
 }
@@ -473,6 +475,8 @@ function codeMenu() {
   return [
     src && { label: `“${word}” tanımına git`, icon: 'code', key: 'F12', run: goToDefinition },
     src && { label: 'Kullanımlarını bul', icon: 'search', key: 'Shift+F12', run: findUsages },
+    src && { label: 'Yeniden adlandır…', icon: 'wrench', key: 'F2', run: renameAtCaret },
+    src && { label: 'Son ad değişikliğini geri al', icon: 'code', run: undoRename },
     word && { label: 'Tüm kaynaklarda ara', icon: 'text', run: () => { setSearchKind('text'); $('#treeSearch').value = word; runSearch(); } },
     (picked || word) && { label: picked ? 'Seçimi kopyala' : 'Adı kopyala', icon: 'copy', run: () => navigator.clipboard.writeText(picked || word) },
     { label: 'Dosyayı dışa aktar…', icon: 'upload', run: () => exportRel(B.tab.rel) },

@@ -105,6 +105,19 @@ public final class Main {
                 }
                 case "usages" -> // usages <output root> <owner> <class|method|field> <name> [desc]
                     Out.emit("usages", OutputIndex.usages(Paths.get(args[1]).toAbsolutePath(), args[2], args[3], args.length > 4 ? args[4] : "", args.length > 5 ? args[5] : ""));
+                case "rename" -> {
+                    // rename <output root> <base64 json: kind, cls, name, desc, to, sure>
+                    com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(new String(Base64.getDecoder().decode(args[2]), StandardCharsets.UTF_8)).getAsJsonObject();
+                    SourceRename.Op op = new SourceRename.Op(o.get("kind").getAsString(), o.get("cls").getAsString(), o.get("name").getAsString(), o.get("desc").getAsString(), o.get("to").getAsString());
+                    try {
+                        Out.emit("renamed", SourceRename.apply(Paths.get(args[1]).toAbsolutePath().normalize(), op, o.get("sure").getAsBoolean()));
+                    } catch (SourceRename.Doubt d) {
+                        Out.emit("renamed", new LinkedHashMap<>(Map.of("doubt", d.getMessage())));
+                    }
+                }
+                case "rename-undo" -> Out.emit("renamed", SourceRename.undo(Paths.get(args[1]).toAbsolutePath().normalize()));
+                case "mod-info" -> // mod-info <output root>
+                    Out.emit("mod-info", OutputIndex.modInfo(Paths.get(args[1]).toAbsolutePath().normalize()));
                 case "diff" -> Out.emitObject("diff", JarDiff.compare(JarContents.read(Paths.get(args[1])).entries, JarContents.read(Paths.get(args[2])).entries));
                 case "diff-class" -> {
                     Map<String, Object> m = new LinkedHashMap<>();

@@ -139,6 +139,7 @@ final class Twin {
 
     private static void describe(ClassNode cn, MethodNode m, Map<String, MethodNode> own, Facts out, int depth, Set<String> ignored) {
         InsnList code = m.instructions;
+        smallResults(m, out);
         int n = code.size();
         String[] event = new String[n];
         for (int i = 0; i < n; i++) {
@@ -253,9 +254,9 @@ final class Twin {
         };
         if (op == Opcodes.ARRAYLENGTH) return "uzunluk";
         if (feedsText(in)) { letters(in, out); return null; }
-        if (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) return number(((IntInsnNode) in).operand);
-        if (op >= Opcodes.ICONST_2 && op <= Opcodes.ICONST_5) return number(op - Opcodes.ICONST_0);
-        if (in instanceof LdcInsnNode l) return constant(l.cst, out);
+        if (op == Opcodes.BIPUSH || op == Opcodes.SIPUSH) return number(((IntInsnNode) in).operand, in);
+        if (op >= Opcodes.ICONST_2 && op <= Opcodes.ICONST_5) return number(op - Opcodes.ICONST_0, in);
+        if (in instanceof LdcInsnNode l) return constant(l.cst, in, out);
         if (op == Opcodes.CHECKCAST) out.add("tür dönüşümü " + ((TypeInsnNode) in).desc);
         if (in instanceof TypeInsnNode t) return op == Opcodes.CHECKCAST || t.desc.equals("java/lang/StringBuilder") ? null : (op == Opcodes.INSTANCEOF ? "instanceof " : "new ") + t.desc;
         // captured variables: which of them a class keeps is up to the compiler
@@ -322,12 +323,40 @@ final class Twin {
         for (int i = 0; i < s.length(); i++) out.add("harf " + s.charAt(i));
     }
 
-    private static String number(long v) { return v >= -1 && v <= 1 ? null : "sayı " + Math.abs(v); }
+    /** "x - 5" may come back as "x + -5"; everywhere else the sign means something. */
+    private static String number(long v, AbstractInsnNode in) {
+        if (v >= -1 && v <= 1) return null;
+        int op = behind(in).getOpcode();
+        boolean sum = op == Opcodes.IADD || op == Opcodes.ISUB || op == Opcodes.LADD || op == Opcodes.LSUB;
+        return "sayı " + (sum ? Math.abs(v) : v);
+    }
 
-    private static String constant(Object c, Facts out) {
+    /** The next real instruction, with jumps followed. */
+    private static AbstractInsnNode behind(AbstractInsnNode in) {
+        AbstractInsnNode n = in.getNext();
+        for (int i = 0; n != null && i < 50; i++) {
+            if (n instanceof JumpInsnNode j && j.getOpcode() == Opcodes.GOTO) n = j.label;
+            else if (n.getOpcode() >= 0) return n;
+            else n = n.getNext();
+        }
+        return in;
+    }
+
+    /** -1, 0 and 1 are left out elsewhere because conditions produce them; returned as a number they are a result. */
+    private static void smallResults(MethodNode m, Facts out) {
+        if (m.desc.endsWith(")Z")) return;
+        for (AbstractInsnNode in : m.instructions) {
+            int op = in.getOpcode();
+            if (op < Opcodes.ICONST_M1 || op > Opcodes.LCONST_1 || op > Opcodes.ICONST_1 && op < Opcodes.LCONST_0) continue;
+            int next = behind(in).getOpcode();
+            if (next == Opcodes.IRETURN || next == Opcodes.LRETURN) out.add("döner " + (op >= Opcodes.LCONST_0 ? op - Opcodes.LCONST_0 : op - Opcodes.ICONST_0));
+        }
+    }
+
+    private static String constant(Object c, AbstractInsnNode in, Facts out) {
         if (c instanceof String s) { if (!s.isEmpty()) out.add("metin " + s); return null; }
-        if (c instanceof Integer i) return number(i);
-        if (c instanceof Long l) return number(l);
+        if (c instanceof Integer i) return number(i, in);
+        if (c instanceof Long l) return number(l, in);
         return "sabit " + c;
     }
 }

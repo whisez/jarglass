@@ -272,14 +272,14 @@ function renderInventoryPackages() {
   const d = state.inventory;
   const f = state.invFilter || {};
   const specials = [];
-  if (d.diff) specials.push(`<div class="node ${f.special === 'diff' ? 'sel' : ''}" data-special="diff">${icon('merge', 'ic')}<span class="nm">Fark: ${esc(basename(d.diff.other))}</span><span class="pk">${fmtNum(d.diff.rows.length)}</span></div>`);
-  specials.push(`<div class="node" data-special="manifest">${icon('report', 'ic')}<span class="nm">Manifest</span></div>`);
-  specials.push(`<div class="node" data-special="resources">${icon('zip', 'ic')}<span class="nm">Kaynaklar</span><span class="pk">${fmtNum(d.totalResources)}</span></div>`);
-  if (d.duplicateClasses.length) specials.push(`<div class="node" data-special="duplicates">${icon('alert', 'ic')}<span class="nm">Çakışan sınıflar</span><span class="pk">${fmtNum(d.duplicateClasses.length)}</span></div>`);
-  if (d.unresolvedSupertypes.length) specials.push(`<div class="node" data-special="unresolved">${icon('alert', 'ic')}<span class="nm">Çözülemeyen üst tipler</span><span class="pk">${fmtNum(d.unresolvedSupertypes.length)}</span></div>`);
-  const all = `<div class="node ${!f.pkg && !f.special ? 'sel' : ''}" data-pkg="">${icon('layers', 'ic')}<span class="nm">Tüm sınıflar</span><span class="pk">${fmtNum(d.totalClasses)}</span></div>`;
+  if (d.diff) specials.push(`<div role="button" tabindex="0" class="node ${f.special === 'diff' ? 'sel' : ''}" data-special="diff">${icon('merge', 'ic')}<span class="nm">Fark: ${esc(basename(d.diff.other))}</span><span class="pk">${fmtNum(d.diff.rows.length)}</span></div>`);
+  specials.push(`<div role="button" tabindex="0" class="node" data-special="manifest">${icon('report', 'ic')}<span class="nm">Manifest</span></div>`);
+  specials.push(`<div role="button" tabindex="0" class="node" data-special="resources">${icon('zip', 'ic')}<span class="nm">Kaynaklar</span><span class="pk">${fmtNum(d.totalResources)}</span></div>`);
+  if (d.duplicateClasses.length) specials.push(`<div role="button" tabindex="0" class="node" data-special="duplicates">${icon('alert', 'ic')}<span class="nm">Çakışan sınıflar</span><span class="pk">${fmtNum(d.duplicateClasses.length)}</span></div>`);
+  if (d.unresolvedSupertypes.length) specials.push(`<div role="button" tabindex="0" class="node" data-special="unresolved">${icon('alert', 'ic')}<span class="nm">Çözülemeyen üst tipler</span><span class="pk">${fmtNum(d.unresolvedSupertypes.length)}</span></div>`);
+  const all = `<div role="button" tabindex="0" class="node ${!f.pkg && !f.special ? 'sel' : ''}" data-pkg="">${icon('layers', 'ic')}<span class="nm">Tüm sınıflar</span><span class="pk">${fmtNum(d.totalClasses)}</span></div>`;
   const pkgRows = invPackageCounts().map(([p, n]) =>
-    `<div class="node ${f.pkg === p ? 'sel' : ''}" data-pkg="${esc(p)}">${icon('folder', 'ic')}<span class="nm">${esc(p)}</span><span class="pk">${fmtNum(n)}</span></div>`).join('');
+    `<div role="button" tabindex="0" class="node ${f.pkg === p ? 'sel' : ''}" data-pkg="${esc(p)}">${icon('folder', 'ic')}<span class="nm">${esc(p)}</span><span class="pk">${fmtNum(n)}</span></div>`).join('');
   $('#invPackages').innerHTML = specials.join('') + `<div style="height:8px"></div>` + all + pkgRows;
   $$('[data-pkg]', $('#invPackages')).forEach((el) => el.addEventListener('click', () => {
     state.invFilter = { pkg: el.dataset.pkg || null, special: null };

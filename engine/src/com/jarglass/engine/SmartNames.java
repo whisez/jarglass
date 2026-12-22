@@ -36,6 +36,7 @@ final class SmartNames {
     private static void suggest(byte[] bytes, Mappings mappings, Map<String, String> out) {
         ClassReader cr = new ClassReader(bytes);
         String self = cr.getClassName();
+        boolean isEnum = "java/lang/Enum".equals(cr.getSuperName());
         Map<String, String> fieldDesc = new LinkedHashMap<>();
         Set<String> taken = new HashSet<>();
         Map<String, String> fromLabel = new HashMap<>();
@@ -86,12 +87,16 @@ final class SmartNames {
         }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
 
         for (String f : fieldDesc.keySet()) taken.add(mappings.resolveField(self, f));
+        // "x" or "id" in a class that is otherwise readable is what its author called it
+        long odd = fieldDesc.keySet().stream().filter(f -> ObfNames.shape(f) && !ObfNames.COMMON.contains(f)).count();
+        boolean shrunk = ObfNames.shape(ObfNames.simpleOf(self)) || odd > 0 && odd * 2 >= fieldDesc.size();
         for (Map.Entry<String, String> f : fieldDesc.entrySet()) {
             String current = mappings.resolveField(self, f.getKey());
-            if (!OBFUSCATED.matcher(current).matches()) continue;
+            if (!OBFUSCATED.matcher(current).matches() || !shrunk && ObfNames.COMMON.contains(current)) continue;
             String base = null;
             String label = fromLabel.get(f.getKey());
-            if (label != null) base = camel(label);
+            // the text given to an enum constant is its real name: name() and valueOf() depend on it
+            if (label != null) base = isEnum && f.getValue().equals("L" + self + ";") && label.matches("[A-Za-z_][A-Za-z0-9_]*") ? label : camel(label);
             if (base == null && casts.containsKey(f.getKey())) {
                 String type = casts.get(f.getKey()).entrySet().stream().max(Map.Entry.comparingByValue()).get().getKey();
                 if (type.startsWith("java/") || type.startsWith("[")) continue; // "integer", "string" say nothing
@@ -117,6 +122,11 @@ final class SmartNames {
             else b.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1));
         }
         String r = b.toString();
+        if (r.length() > 1 && r.substring(1).equals(r.substring(1).toUpperCase(Locale.ROOT)) && s.equals(s.toUpperCase(Locale.ROOT))) { // "AIM RANGE"
+            b.setLength(0);
+            for (String p : parts) if (!p.isEmpty()) b.append(b.length() == 0 ? p.toLowerCase(Locale.ROOT) : p.charAt(0) + p.substring(1).toLowerCase(Locale.ROOT));
+            r = b.toString();
+        }
         return r.isEmpty() || !Character.isJavaIdentifierStart(r.charAt(0)) ? null : r;
     }
 

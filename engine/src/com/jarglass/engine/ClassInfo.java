@@ -23,6 +23,7 @@ final class ClassInfo {
     String name, superName;
     String[] interfaces = new String[0];
     int access;
+    boolean generic; // has type parameters or generic super types
     final List<Member> fields = new ArrayList<>();
     final List<Member> methods = new ArrayList<>();
     final Set<String> strings = new HashSet<>();
@@ -48,12 +49,18 @@ final class ClassInfo {
         return false;
     }
 
+    boolean hasField(String name, String desc) {
+        for (Member f : fields) if (f.name.equals(name) && f.desc.equals(desc)) return true;
+        return false;
+    }
+
     static ClassInfo read(byte[] bytes) {
         ClassInfo ci = new ClassInfo();
         ClassReader cr = new ClassReader(bytes);
         cr.accept(new ClassVisitor(Opcodes.ASM9) {
             @Override
             public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+                ci.generic = signature != null;
                 ci.name = name;
                 ci.superName = superName;
                 ci.access = access;

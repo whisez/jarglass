@@ -107,13 +107,21 @@ const LOADERS = {
 
 const SHORTCUTS = [
   ['Ctrl+O', 'JAR aç'], ['Ctrl+P', 'Dosya adıyla bul'], ['Ctrl+Shift+F', 'Tüm kaynaklarda ara'], ['Ctrl+F', 'Açık ekranda ara'],
-  ['F12 / Ctrl+tık', 'Tanıma git'], ['Shift+F12', 'Kullanımlarını bul'], ['Alt+← / Alt+→', 'Geri / ileri'],
+  ['F12 / Ctrl+tık', 'Tanıma git'], ['Shift+F12', 'Kullanımlarını bul'], ['F2', 'Yeniden adlandır'], ['Alt+← / Alt+→', 'Geri / ileri'],
   ['Ctrl+B', 'Kaynak ve bytecode yan yana'], ['Ctrl+Tab', 'Sonraki sekme'], ['Ctrl+W', 'Sekmeyi kapat'], ['Esc', 'Kapat / iptal et'],
 ];
 const currentView = () => $('.nav-btn.active').dataset.view;
 let escArmed = 0;
 
 function onKey(e) {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('#invPackages .node, .unit-row')) {
+    e.preventDefault();
+    const { pkg, special } = e.target.dataset;
+    e.target.click();
+    // paket listesi seçimde yeniden çizilir: odak aynı satıra döner
+    if (!e.target.isConnected) $$('#invPackages .node').find((n) => n.dataset.pkg === pkg && n.dataset.special === special)?.focus();
+    return;
+  }
   if (explorerKey(e)) { e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey) {
@@ -130,6 +138,7 @@ function onKey(e) {
   if (e.key !== 'Escape') return;
   // en üstteki katmandan başlayarak yalnız birini kapat
   if ($('#bcOverlay').classList.contains('show')) { closeBytecode(); return; }
+  if ($('#miOverlay').classList.contains('show')) { closeDialog(); return; }
   if ($('#diffOverlay').classList.contains('show')) { closeDiffClass(); return; }
   if (!$('#themePop').hidden) { $('#themePop').hidden = true; $('#btnTheme').focus(); return; }
   if (currentView() === 'browser' && !$('#findBar').hidden) { closeFind(); return; }
@@ -344,6 +353,7 @@ function renderSingle(item) {
       ${a.obfuscated ? '<dt>Karartma</dt><dd class="c-warn">Muhtemelen obfuscate edilmiş</dd>' : ''}
       ${a.libraryClasses ? `<dt>Gömülü kütüphane</dt><dd title="${esc((a.libraries || []).join(', '))}">${fmtNum(a.libraryClasses)} sınıf — ${esc((a.libraries || []).slice(0, 4).map((x) => x.replace(/ \(\d+\)$/, '')).join(', '))}${(a.libraries || []).length > 4 ? '…' : ''}</dd>` : ''}
     </dl>
+    ${modDetailsHtml(a.details)}
     ${nested.length ? `<div class="nested-list">${nested.slice(0, 40).map((n) => `<div class="nested-item">${icon('layers')}<span class="n">${esc(n.modName && n.modName !== stripExt(n.name) ? n.modName + ' — ' : '')}${esc(n.name)}</span><span class="muted">${fmtNum(n.classes)} sınıf</span></div>`).join('')}${nested.length > 40 ? `<div class="muted small">… ${nested.length - 40} tane daha</div>` : ''}</div>` : ''}`;
   renderOptions($('#optionsPanel'), item);
 }
@@ -378,6 +388,9 @@ function renderQueue() {
 
 // ------------------------------------------------------------------ options
 
+/** Paket jarlarında (ör. fabric-api) çevrilecek adlar yalnız iç jarlarda görünür. */
+const nsOf = (a) => a.nestedNamespace || a.namespace;
+
 function mappingChoices(a) {
   const all = [['auto', 'Otomatik'], ['mojang', 'Mojang'], ['yarn', 'Yarn'], ['mcp', 'MCP'], ['none', 'Kapalı']];
   if (!a) return all.map(([v, l]) => [v, l, true]);
@@ -385,7 +398,7 @@ function mappingChoices(a) {
     intermediary: ['auto', 'mojang', 'yarn', 'none'],
     srg: ['auto', 'mojang', 'none'],
     mcp: ['auto', 'mcp', 'mojang', 'none'],
-  }[a.namespace];
+  }[nsOf(a)];
   return all.map(([v, l]) => [v, l, !!allowed && allowed.includes(v)]);
 }
 
@@ -400,13 +413,13 @@ function outputPreview(item) {
 function renderOptions(host, item) {
   const s = state.settings;
   const a = item && item.analysis;
-  const needsMap = !a || ['intermediary', 'srg', 'mcp'].includes(a.namespace);
+  const needsMap = !a || ['intermediary', 'srg', 'mcp'].includes(nsOf(a));
   const choices = mappingChoices(a);
   const cur = choices.find(([v, , ok]) => v === s.mapping && ok) ? s.mapping : 'auto';
   const mapNote = !a ? 'Her JAR için uygun eşleme otomatik seçilir'
-    : a.namespace === 'intermediary' ? 'Fabric/Quilt modu: class_1234 gibi isimler gerçek isimlere çevrilir'
-    : a.namespace === 'srg' ? 'Forge 1.17+ modu: m_1234_ / f_1234_ isimleri Mojang isimlerine çevrilir'
-    : a.namespace === 'mcp' ? 'Eski Forge modu: func_1234_a isimleri MCP isimlerine çevrilir'
+    : nsOf(a) === 'intermediary' ? 'Fabric/Quilt modu: class_1234 gibi isimler gerçek isimlere çevrilir'
+    : nsOf(a) === 'srg' ? 'Forge 1.17+ modu: m_1234_ / f_1234_ isimleri Mojang isimlerine çevrilir'
+    : nsOf(a) === 'mcp' ? 'Eski Forge modu: func_1234_a isimleri MCP isimlerine çevrilir'
     : a.namespace === 'named' ? 'İsimler zaten okunabilir, eşleme gerekmiyor'
     : 'Minecraft referansı yok, eşleme gerekmiyor';
 
@@ -422,7 +435,7 @@ function renderOptions(host, item) {
     ${toggleRow('deobfuscate', 'Deobfuscation', 'String havuzları, bölünmüş static bloklar ve opak koşulları geri çevirir; karartılmış alanlara isim verir')}
     ${toggleRow('zip', 'ZIP de oluştur', 'Kaynak klasörünün yanına paylaşılabilir bir .zip koy')}
     ${a && a.kotlin || !a ? toggleRow('kotlin', 'Kotlin olarak yaz (.kt)', 'Deneysel — kapalıyken Kotlin sınıfları Java olarak yazılır') : ''}
-    ${a && a.obfuscated || !a ? toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'a, b, if gibi geçersiz/kısa isimleri derlenebilir isimlere çevirir') : ''}
+    ${a && a.obfuscated || !a ? toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'a, b, aa gibi adlara koddaki ipuçlarından okunur ad verir; eski ve yeni adlar AD_TABLOSU.tsv dosyasına yazılır') : ''}
     ${a && a.libraryClasses || !a ? toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', a ? `${fmtNum(a.libraryClasses)} sınıf (ViaVersion, Sodium, Fabric API…) yazılmaz; sadece modun kendi kodu çıkar, çok daha hızlı` : 'ViaVersion, Sodium, Fabric API gibi açık kaynak kütüphaneleri yazma; sadece modun kendi kodu') : ''}
     <div class="opt col">
       <div class="opt-text"><b>Çıktı</b></div>
@@ -454,7 +467,7 @@ function renderOptions(host, item) {
 
 function toggleRow(key, title, desc) {
   return `<div class="opt"><div class="opt-text"><b>${title}</b><span>${desc}</span></div>
-    <label class="switch"><input type="checkbox" data-toggle="${key}" ${state.settings[key] ? 'checked' : ''}><i></i></label></div>`;
+    <label class="switch"><input type="checkbox" data-toggle="${key}" aria-label="${esc(title)}" ${state.settings[key] ? 'checked' : ''}><i></i></label></div>`;
 }
 
 async function fillVersions() {
@@ -467,7 +480,11 @@ async function saveSettings(patch) {
   state.settings = { ...state.settings, ...patch };
   await jg.setSettings(state.settings);
   applyMotion(state.settings);
+  // Ayarlar yeniden çizilir: klavye odağı aynı denetime döner.
+  const el = document.activeElement?.closest('#settings [data-toggle], #settings .seg button');
+  const q = el && (el.dataset.toggle ? `#settings [data-toggle="${el.dataset.toggle}"]` : `#${el.parentElement.id} [data-v="${el.dataset.v}"]`);
   renderSettings();
+  if (q) $(q)?.focus({ preventScroll: true });
 }
 
 // ======================================================================== running
@@ -505,6 +522,12 @@ async function startRun() {
   setScene({ mode: hasError ? 'error' : hasDone && !state.cancelRequested ? 'done' : 'idle' }, 3500);
   showHomeState();
   const done = state.queue.filter((q) => q.status === 'done');
+  // Çalışırken başka sayfaya geçen kullanıcı oradan koparılmaz.
+  const only = state.queue.length === 1 && done[0];
+  if (state.settings.openBrowserOnDone && only && isPerfect(only.result) && currentView() === 'home') {
+    toast('Kaynak kod hazır', 'ok', 5000, 'Özet ve rapor "Kaynak Çıkar" sayfasında.');
+    openBrowser(only.result.output, only.analysis?.modName || only.name);
+  }
   if (document.hidden && done.length) new Notification('JarGlass', { body: `${done.length} JAR çıkarıldı` });
 }
 
@@ -688,6 +711,7 @@ function onEngineEvent(jobId, ev) {
       if (ev.current) $('#runCurrent').textContent = ev.current;
       cancelAnimationFrame(ringRaf);
       ringRaf = requestAnimationFrame(() => {
+        if (state.running !== r) return;
         setRing(overallPct(), ringLabel(r));
         updateStageSub();
       });
@@ -758,6 +782,8 @@ async function cancelRun() {
 
 // ======================================================================== done
 
+const isPerfect = (ev) => !ev.failed && !ev.missing && !ev.closedVaults?.length;
+
 function renderDone() {
   const items = state.queue.filter((q) => q.status === 'done');
   const item = items[items.length - 1];
@@ -766,7 +792,7 @@ function renderDone() {
   const a = item.analysis || {};
   const vaults = ev.closedVaults || [];
   const partial = ev.failed || ev.missing;
-  const perfect = !partial && !vaults.length;
+  const perfect = isPerfect(ev);
   const host = $('#homeDone');
   host.innerHTML = `
     <div class="done-hero glass">
@@ -798,6 +824,7 @@ function renderDone() {
           <dt>Çözülemeyen isim</dt><dd>${ev.unmapped ? `<span class="c-warn">${fmtNum(ev.unmapped)}</span>` : '0'}</dd>
           <dt>Tam çözülemeyen sınıf</dt><dd>${ev.failed ? `<span class="c-warn">${fmtNum(ev.failed)} (bytecode yorumda)</span>` : '0'}</dd>
           <dt>Eksik sınıf</dt><dd>${ev.missing ? `<span class="c-err">${fmtNum(ev.missing)}</span>` : '0'}</dd>
+          ${compileRow(ev.compile)}
           ${ev.zip ? `<dt>ZIP</dt><dd>${esc(basename(ev.zip))}</dd>` : ''}
         </dl>
         ${ev.deobfPipeline ? (() => {
@@ -815,6 +842,7 @@ function renderDone() {
           </dl>`;
         })() : ''}
         ${passSummary(ev)}
+        ${ev.mappingProblem ? `<div class="note">${icon('alert')}<span>${esc(ev.mappingProblem)}</span></div>` : ''}
         ${!partial ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar raporda.</span></div>`}
       </div>
       <div class="glass panel">
@@ -834,9 +862,9 @@ function renderDone() {
           <button class="btn ghost" id="dNew">${icon('plus')}Yeni JAR</button>
         </div>
         ${items.length > 1
-          ? `<div class="panel-title gap">${icon('jar')}Çıkarılan JAR'lar</div><div class="nested-list">${items.map((x) => `<div class="nested-item unit-row" data-root="${esc(x.result.output)}" data-title="${esc(x.analysis?.modName || x.name)}">${icon('check')}<span class="n">${esc(x.analysis?.modName || x.name)}</span><span class="muted">${fmtNum(x.result.decompiled)} dosya</span></div>`).join('')}</div>`
+          ? `<div class="panel-title gap">${icon('jar')}Çıkarılan JAR'lar</div><div class="nested-list">${items.map((x) => `<div role="button" tabindex="0" class="nested-item unit-row" data-root="${esc(x.result.output)}" data-title="${esc(x.analysis?.modName || x.name)}">${icon('check')}<span class="n">${esc(x.analysis?.modName || x.name)}</span><span class="muted">${fmtNum(x.result.decompiled)} dosya</span></div>`).join('')}</div>`
           : (ev.unitList || []).length
-            ? `<div class="panel-title gap">${icon('layers')}Arşivler</div><div class="nested-list">${ev.unitList.map((u) => `<div class="nested-item unit-row" data-src="${esc(u.src)}">${icon(u.label === 'Ana JAR' ? 'jar' : 'layers')}<span class="n">${esc(u.label)}</span>${u.repaired ? `<span class="badge soft">${fmtNum(u.repaired)} onarıldı</span>` : ''}${u.partial ? `<span class="badge warn">${fmtNum(u.partial)} kısmi</span>` : ''}<span class="muted">${fmtNum(u.files)} dosya</span></div>`).join('')}</div>`
+            ? `<div class="panel-title gap">${icon('layers')}Arşivler</div><div class="nested-list">${ev.unitList.map((u) => `<div role="button" tabindex="0" class="nested-item unit-row" data-src="${esc(u.src)}">${icon(u.label === 'Ana JAR' ? 'jar' : 'layers')}<span class="n">${esc(u.label)}</span>${u.repaired ? `<span class="badge soft">${fmtNum(u.repaired)} onarıldı</span>` : ''}${u.partial ? `<span class="badge warn">${fmtNum(u.partial)} kısmi</span>` : ''}<span class="muted">${fmtNum(u.files)} dosya</span></div>`).join('')}</div>`
             : ''}
       </div>
     </div>
@@ -874,6 +902,19 @@ function renderDone() {
 function vaultNote(vaults) {
   if (!vaults?.length) return '';
   return `<div class="note vault" role="alert">${icon('alert')}<span><b>Asıl sınıflar şifreli bir kasada kaldı.</b> Anahtar ancak jar çalışırken oluşuyor, JarGlass ise jar'ı hiç çalıştırmaz. Çıktıda yalnız kasayı açan sınıflar var.<br><code>${vaults.map(esc).join('<br>')}</code></span></div>`;
+}
+
+/** Yazılan kaynak yeniden derlenip asıl bytecode ile karşılaştırıldıysa sonucu; ölçülmediyse satır yok. */
+function compileRow(c) {
+  if (!c?.files) return '';
+  const bad = c.files - c.clean - c.unknown;
+  const parts = [
+    `${fmtNum(c.clean)} / ${fmtNum(c.files)} dosya hatasız${c.clean > c.before ? ` (onarımdan önce ${fmtNum(c.before)})` : ''}`,
+    bad > 0 ? `<span class="c-warn">${fmtNum(bad)} dosyada hata</span>` : '',
+    c.unknown ? `${fmtNum(c.unknown)} dosya ölçülemedi (kütüphanesi yok)` : '',
+    c.compared ? `${fmtNum(c.compared)} metot asıl kodla karşılaştırıldı, ${c.different ? `<span class="c-warn">${fmtNum(c.different)} farklı</span>` : 'fark yok'}` : '',
+  ];
+  return `<dt>Derleyici denetimi</dt><dd id="dCompile" class="wrap">${parts.filter(Boolean).join(' · ')}</dd>`;
 }
 
 function passSummary(ev) {
@@ -1388,7 +1429,7 @@ function renderOptionsDefaults(host) {
     ${toggleRow('deobfuscate', 'Deobfuscation', 'Obfuscator izlerini geri çevir, karartılmış alanlara isim ver')}
     ${toggleRow('zip', 'ZIP de oluştur', 'Kaynak klasörünün yanına .zip koy')}
     ${toggleRow('kotlin', 'Kotlin olarak yaz (.kt)', 'Deneysel Kotlin çıktısı')}
-    ${toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'Geçersiz/kısa isimleri yeniden adlandır')}
+    ${toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'a, b, aa gibi adlara okunur ad verir, tablosunu yazar')}
     ${toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', 'Bilinen açık kaynak kütüphaneleri yazma, sadece modun kendi kodu')}
     <div class="opt col">
       <div class="opt-text"><b>Java belleği</b><span>Büyük JAR'larda "bellek yetmedi" görürsen artır. Otomatik: boş belleğe göre seçilir; yetmezse iş bir kez daha geniş bellekle denenir</span></div>

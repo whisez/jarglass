@@ -23,6 +23,10 @@ public final class Mappings {
     /** Owner-specific names (for renamed embedded game classes): "owner name desc" / "owner name". */
     public final Map<String, String> ownerMethods = new HashMap<>();
     public final Map<String, String> ownerFields = new HashMap<>();
+    /** Machine-made names were replaced ({@link ObfNames}). */
+    boolean renamed;
+    /** Compiler-made classes without a name of their own -> the class they belong to (both as the jar names them). */
+    final Map<String, String> nameless = new HashMap<>();
     /** Class headers of the jar, used to resolve members through super types. */
     Map<String, ClassInfo> pool;
     private final Map<String, String> methodCache = new ConcurrentHashMap<>();
@@ -64,7 +68,7 @@ public final class Mappings {
             "false", "null", "var", "record", "yield", "sealed", "permits", "_");
     /** Packages renamed so the source is compilable: case-insensitive clashes, keywords ("ntf/native" -> "ntf/native_"). */
     public final Map<String, String> packageFixes = new ConcurrentHashMap<>();
-    /** Top-level classes (as {@link #mapClassRaw} names them) that need another name to live in a file of their own. */
+    /** Classes (as {@link #mapClassRaw} names them) that need another name: to have a file of their own, or to be told from a package. */
     public final Map<String, String> classFixes = new ConcurrentHashMap<>();
     private final Map<String, String> classFixCache = new ConcurrentHashMap<>();
 
@@ -99,9 +103,9 @@ public final class Mappings {
         String asked = n;
         if (!classFixes.isEmpty()) {
             String whole = classFixes.get(n);
-            int cut = n.indexOf('$', n.lastIndexOf('/') + 2);
-            if (whole != null) n = whole;
-            else if (cut > 0 && (whole = classFixes.get(n.substring(0, cut))) != null) n = whole + n.substring(cut);
+            int first = n.lastIndexOf('/') + 1, cut = n.length();
+            while (whole == null && (cut = n.lastIndexOf('$', cut - 1)) > first) whole = classFixes.get(n.substring(0, cut));
+            if (whole != null) n = whole + n.substring(cut);
         }
         int slash = n.lastIndexOf('/');
         String pkg = slash < 0 ? "" : n.substring(0, slash), simple = n.substring(slash + 1);
@@ -141,6 +145,7 @@ public final class Mappings {
 
     public String mapMethod(String name) {
         String m = methods.get(name);
+        if (m == null && name.indexOf('$') >= 0 && name.indexOf('_') > 0) m = replaceTokens(name, methodToken, methods); // "mod$method_123"
         return ident(m != null ? m : name);
     }
 
@@ -167,12 +172,15 @@ public final class Mappings {
         return hit;
     }
 
-    public String resolveField(String owner, String name) {
+    public String resolveField(String owner, String name) { return resolveField(owner, name, null); }
+
+    /** @param desc shrinkers give several fields of a class one name as long as their types differ; null when unknown */
+    public String resolveField(String owner, String name, String desc) {
         if (ownerFields.isEmpty() || pool == null || owner == null) return mapField(name);
-        String key = owner + " " + name;
+        String key = owner + " " + name + " " + desc;
         String hit = fieldCache.get(key);
         if (hit != null) return hit;
-        hit = findMember(owner, name, null, false);
+        hit = findMember(owner, name, desc, false);
         hit = hit == null ? mapField(name) : ident(hit);
         fieldCache.put(key, hit);
         return hit;
@@ -186,7 +194,7 @@ public final class Mappings {
             String c = queue.poll();
             if (!seen.add(c)) continue;
             ClassInfo ci = pool.get(c);
-            String hit = method ? ownerMethods.get(c + " " + name + " " + desc) : ownerFields.get(c + " " + name);
+            String hit = method ? ownerMethods.get(c + " " + name + " " + desc) : ownerField(c, name, desc);
             if (hit != null) {
                 // a private member of a super type is not inherited
                 ClassInfo.Member decl = ci == null || !method ? null : ci.method(name, desc);
@@ -197,11 +205,17 @@ public final class Mappings {
                 ClassInfo.Member own = ci.method(name, desc);
                 if (own != null && (own.isPrivate() || own.isStatic())) return null; // declared here, not an override
             }
-            if (!method && !c.equals(owner) && ci.hasField(name) && hit == null) return null; // shadowed by an unmapped field
+            // shadowed by an unmapped field
+            if (!method && hit == null && (desc == null ? !c.equals(owner) && ci.hasField(name) : ci.hasField(name, desc))) return null;
             if (ci.superName != null) queue.add(ci.superName);
             for (String i : ci.interfaces) queue.add(i);
         }
         return null;
+    }
+
+    private String ownerField(String owner, String name, String desc) {
+        String exact = desc == null ? null : ownerFields.get(owner + " " + name + " " + desc);
+        return exact != null ? exact : ownerFields.get(owner + " " + name);
     }
 
     public boolean isRuntimeMethod(String name) {

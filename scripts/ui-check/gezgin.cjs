@@ -9,7 +9,7 @@ const PART = process.env.PART || 'gezgin';
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jg-check-'));
 
 module.exports = {
-  settings: { theme: THEME || 'dark', outputMode: 'custom', outputDir: work, zip: false },
+  settings: { theme: THEME || 'dark', outputMode: 'custom', outputDir: work, zip: false, openBrowserOnDone: false },
   async run({ js, size, shot, sleep, wc }) {
     if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
     await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
