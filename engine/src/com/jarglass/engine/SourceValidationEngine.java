@@ -59,9 +59,10 @@ public final class SourceValidationEngine {
         public double classRecoveryRatio() {
             return classesExpected <= 0 ? 1.0 : Math.max(0, classesExpected - classesMissing) / (double) classesExpected;
         }
+        /** Share of all methods whose code was written out; one unsolved method among a hundred is 99%, not 0%. */
         public double methodRecoveryRatio() {
-            int total = methodsFixed + methodsRemaining;
-            return total <= 0 ? 1.0 : methodsFixed / (double) total;
+            int total = Math.max(methodsRemaining, classes.stream().mapToInt(c -> c.methodCount).sum());
+            return total <= 0 ? 1.0 : (total - methodsRemaining) / (double) total;
         }
         public double syntaxValidRatio() {
             if (classes.isEmpty()) return 1.0;

@@ -241,6 +241,7 @@ public final class Analyzer {
         }
 
         // nested jars
+        JarContents.Room room = new JarContents.Room();
         for (Map.Entry<String, byte[]> en : e.entrySet()) {
             if (!JarContents.isNestedJar(en.getKey())) continue;
             Nested n = new Nested();
@@ -249,7 +250,8 @@ public final class Analyzer {
             n.size = en.getValue().length;
             if (withNested) {
                 try {
-                    JarContents nj = JarContents.read(n.name, en.getValue());
+                    JarContents nj = JarContents.read(n.name, en.getValue(), room);
+                    room.release(nj);
                     n.classes = nj.countClasses();
                     Result nr = analyze(nj, false);
                     n.modId = nr.modId;

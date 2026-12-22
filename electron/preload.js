@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('jg', {
   read: (file) => ipcRenderer.invoke('fs:read', file),
 
   open: (p) => ipcRenderer.invoke('shell:open', p),
+  report: (dir) => ipcRenderer.invoke('shell:report', dir),
   show: (p) => ipcRenderer.invoke('shell:show', p),
   vscode: (dir) => ipcRenderer.invoke('shell:vscode', dir),
   external: (url) => ipcRenderer.invoke('shell:external', url),

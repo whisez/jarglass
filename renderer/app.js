@@ -36,8 +36,11 @@ const stateCard = (o, cls = '') => `<div class="state glass ${o.kind || ''} ${cl
 
 /** Motor hatasını "ne oldu / ne yapmalı" ikilisine çevirir. Tanınmayan hata olduğu gibi gösterilir. */
 const ERROR_HELP = [
-  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Diğer programları kapatıp yeniden dene ya da "İç içe JAR\'lar" seçeneğini kapat.'],
-  [/geçerli bir jar|zip yapısı okunamadı|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
+  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Ayarlar\'dan Java belleğini artır, diğer programları kapat ya da "İç içe JAR\'lar" seçeneğini kapat.'],
+  [/boş bellek yok/i, 'Bilgisayarda boş bellek kalmadı', 'Diğer programları kapatıp yeniden dene ya da Ayarlar\'dan Java belleğini azalt.'],
+  [/java çöktü/i, 'Java çöktü', 'Yeniden başlatıldı ama yine çöktü. Tekrarlarsa Ayarlar\'dan Java belleğini değiştirip dene.'],
+  [/motor takıldı/i, 'İş ilerlemiyordu, durduruldu', 'Seçeneklerden koruma çözmeyi ya da "İç içe JAR\'lar"ı kapatıp yeniden dene.'],
+  [/geçerli bir jar|yapısı (?:okunamadı|bozuk)|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
   [/dosya bulunamadı|nosuchfile/i, 'Dosya artık yerinde değil', 'Taşınmış ya da silinmiş olabilir. Dosyayı yeniden seç.'],
   [/java bulunamadı|java başlatılamadı|java 17\+/i, 'Java çalıştırılamadı', 'JarGlass\'ı yeniden kur ya da Java 17 veya üstünü yükle.'],
   [/access is denied|accessdenied|erişim engellendi|eperm|eacces/i, 'Klasöre yazma izni yok', 'Seçeneklerden başka bir çıktı klasörü seç.'],
@@ -812,7 +815,7 @@ function renderDone() {
           </dl>`;
         })() : ''}
         ${passSummary(ev)}
-        ${!partial ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar DECOMPILE_REPORT.md içinde.</span></div>`}
+        ${!partial ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar raporda.</span></div>`}
       </div>
       <div class="glass panel">
         <div class="panel-title">${icon('external')}Aç</div>
@@ -820,7 +823,8 @@ function renderDone() {
           <button class="btn" id="dFolder">${icon('folder')}Klasörü aç</button>
           ${ev.zip ? `<button class="btn" id="dZip">${icon('zip')}ZIP'i göster</button>` : ''}
           <button class="btn" id="dCode">${icon('external')}VS Code'da aç</button>
-          <button class="btn" id="dReport">${icon('report')}Rapor</button>
+          ${ev.report ? `<button class="btn accent" id="dHtml">${icon('report')}Raporu aç</button>` : ''}
+          <button class="btn" id="dReport">${icon('report')}Rapor metni</button>
           <button class="btn" id="dQuality">${icon('gauge')}Kalite raporu</button>
           ${partial || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
             ? `<button class="btn" id="dAiHelp">${icon('help')}AI yardımı</button>` : ''}
@@ -842,6 +846,7 @@ function renderDone() {
   $('#dFolder').addEventListener('click', () => jg.open(ev.output));
   if (ev.zip) $('#dZip').addEventListener('click', () => jg.show(ev.zip));
   $('#dCode').addEventListener('click', async () => { if (!(await jg.vscode(ev.output))) toast('VS Code bulunamadı', 'err'); });
+  if (ev.report) $('#dHtml').addEventListener('click', async () => { if (!(await jg.report(ev.output))) toast('Rapor açılamadı', 'err', 5000, 'rapor.html taşınmış ya da silinmiş olabilir.'); });
   $('#dReport').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'DECOMPILE_REPORT.md'); });
   $('#dQuality').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'KALITE_RAPORU.md'); });
   if ($('#dAiHelp')) $('#dAiHelp').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'AI_YARDIM.md'); });

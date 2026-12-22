@@ -10,7 +10,7 @@
   "scripts": {
     "engine": "node scripts/build-engine.mjs",
     "test:engine": "node scripts/test-engine.mjs",
-    "test:app": "node --test test/code-index.test.cjs test/deobf-passes.test.cjs",
+    "test:app": "node --test \"test/*.test.cjs\"",
     "test:bench": "node bench/sinama.mjs",
     "bench": "node bench/run.mjs",
     "bench:tam": "node bench/run.mjs --tam",
