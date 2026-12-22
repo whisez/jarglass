@@ -93,7 +93,7 @@ const defaultSettings = {
   theme: 'dark',    // dark | light | system
   outputMode: 'next', // next | custom
   outputDir: '',
-  openBrowserOnDone: true,
+  openBrowserOnDone: false,
   heapGb: 0,        // uzun işler için Java belleği (GB), 0 = otomatik
 };
 

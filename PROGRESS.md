@@ -200,6 +200,14 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 - Gradle ile denendi: duz ve gson, birkaç satır elle düzeltilince derlendi. Fabric'te 20 dosyanın 17'si javac'ta hatasız.
 - Doğrulanamadı: Fabric'in tam Gradle derlemesi, Forge ve NeoForge derlemesi (indirme gerekir). Kotlin sınıfları Java olarak yazılır ve çoğu derlenmez.
 
+## Arayüz denetimi
+
+- Bütün ekranlar gerçek Electron'da koyu/açık tema ve 900x600 / 1320x860 boyutlarında denendi (`scripts/ui-check/tur.cjs`).
+- Sonuç ekranına derleyici denetimi satırı eklendi. "Bitince gezgini aç" ayarı artık çalışıyor; özet atlanmasın diye varsayılanı kapalı.
+- Dar pencerede kaymayan Ayarlar, üst üste binen sonuç panelleri ve kaybolan klavye odağı düzeltildi.
+- Belge görüntüleri `scripts/ui-check/belge.cjs` ile yenileniyor.
+- Açık: koruma ekranında 18 katman seçilince bitişte "14 katman" yazıyor. Koruma tarafına dokunulmadı.
+
 ## İnceleme (hata avı)
 
 - Güvenlik: `javac`, `-proc:none` ile bile sınıf yolundaki derleyici eklentisini yüklüyordu; "İç içe JAR'lar" kapalıyken jar'daki kod çalışabiliyordu. Kapatıldı, testi var (`StaticOnlyTest`). Yayımlanmış sürümde bu denetim yok.
