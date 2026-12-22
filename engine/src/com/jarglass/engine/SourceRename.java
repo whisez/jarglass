@@ -788,22 +788,38 @@ final class SourceRename {
         write.put(p, b.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    private interface FileStep { void run() throws IOException; }
+
+    /** On Windows a virus scanner or indexer holds a freshly written file for a moment; that is no reason to give up. */
+    private static void patiently(FileStep step) throws IOException {
+        for (int i = 1; ; i++)
+            try {
+                step.run();
+                return;
+            } catch (NoSuchFileException | DirectoryNotEmptyException e) {
+                throw e;
+            } catch (FileSystemException e) {
+                if (i == 15) throw e;
+                try { Thread.sleep(20L * i); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); throw e; }
+            }
+    }
+
     /** All or nothing: what was there is put back when a file cannot be written. */
     private static void commit(Map<Path, byte[]> write, Set<Path> delete) throws IOException {
         Map<Path, byte[]> was = new LinkedHashMap<>();
         try {
-            for (Path p : delete) { was.put(p, Files.readAllBytes(p)); Files.delete(p); }
+            for (Path p : delete) { was.put(p, Files.readAllBytes(p)); patiently(() -> Files.delete(p)); }
             for (Map.Entry<Path, byte[]> e : write.entrySet()) {
                 Path p = e.getKey();
                 was.putIfAbsent(p, Files.exists(p) ? Files.readAllBytes(p) : null);
                 Files.createDirectories(p.getParent());
                 Path part = p.resolveSibling(p.getFileName() + ".part");
                 try (OutputStream o = Files.newOutputStream(part)) { o.write(e.getValue()); }
-                Files.move(part, p, StandardCopyOption.REPLACE_EXISTING);
+                patiently(() -> Files.move(part, p, StandardCopyOption.REPLACE_EXISTING));
             }
         } catch (IOException failed) {
             for (Map.Entry<Path, byte[]> e : was.entrySet()) try {
-                if (e.getValue() == null) Files.deleteIfExists(e.getKey()); else Files.write(e.getKey(), e.getValue());
+                patiently(() -> { if (e.getValue() == null) Files.deleteIfExists(e.getKey()); else Files.write(e.getKey(), e.getValue()); });
             } catch (IOException lost) { failed.addSuppressed(lost); }
             throw new IOException("Dosyalar yazılamadı, her şey eski haline döndürüldü: " + failed.getMessage(), failed);
         }

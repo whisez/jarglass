@@ -711,6 +711,7 @@ function onEngineEvent(jobId, ev) {
       if (ev.current) $('#runCurrent').textContent = ev.current;
       cancelAnimationFrame(ringRaf);
       ringRaf = requestAnimationFrame(() => {
+        if (state.running !== r) return;
         setRing(overallPct(), ringLabel(r));
         updateStageSub();
       });

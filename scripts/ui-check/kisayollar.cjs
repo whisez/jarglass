@@ -20,7 +20,7 @@ module.exports={run:async({js,size,shot,sleep,wc})=>{
   ok('azaltilmis hareket: kare yok',await fr()===0);await d.sendCommand('Emulation.setEmulatedMedia',{features:[]});await sleep(400);ok('normale dondu',await fr()>20);
   await js(`openBrowser(${JSON.stringify(OUT)},'gson')`);await sleep(1500);ok('kod ekraninda durdu',await fr()===0);
   await key('P',['control']);ok('Ctrl+P',await js(`document.activeElement.id`)==='treeSearch');
-  await key('F',['control','shift']);await js(`document.activeElement.value='registerTypeAdapter';document.activeElement.dispatchEvent(new Event('input'));0`);await sleep(1500);
+  await key('F',['control','shift']);await js(`document.activeElement.value='registerTypeAdapter';document.activeElement.dispatchEvent(new Event('input'));0`);for(let i=0;i<40&&!await js(`document.querySelectorAll('#tree .res-item').length`);i++)await sleep(250);
   ok('Ctrl+Shift+F sonuc',await js(`document.querySelectorAll('#tree .res-item').length`)>0);await shot('tum-kaynakta-ara');
   await js(`document.querySelectorAll('#tree .res-item')[0].click()`);await sleep(600);ok('sonuctan satira gitti',await js(`!!document.querySelector('.l.at mark, .l.at')?.textContent.toLowerCase().includes('registertypeadapter')`));
   await key('F',['control']);ok('Ctrl+F',await js(`!document.querySelector('#findBar').hidden&&document.activeElement.id==='findInput'`));
