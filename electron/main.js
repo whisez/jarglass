@@ -34,6 +34,7 @@ const revealable = new Set(); // bu uygulamanın ürettiği tekil dosyalar (zip,
 // ---------------------------------------------------------------- java
 
 const { findJava, heapArg, engineArgs } = require('./java-args')(enginePaths);
+const { cleanPasses } = require('./deobf-passes');
 
 /** Runs the engine and streams every JSON line to onEvent. Resolves with the exit code. */
 function runEngine(args, onEvent, jobId, heapOverride) {
@@ -142,6 +143,7 @@ const defaultSettings = {
   renameObfuscated: false,
   skipLibraries: false,
   deobfuscate: true,
+  deobfPasses: cleanPasses(), // [{id, on}], çalışma sırasıyla
   animSpeed: 1,     // UI animation duration multiplier (0 = off)
   scene3d: 'high',  // 3D arka plan: off | low | high
   theme: 'dark',    // dark | light | system
@@ -162,7 +164,7 @@ function cleanSettings(raw) {
     const v = raw?.[k];
     if (typeof v !== typeof defaultSettings[k]) continue;
     if (SETTING_CHOICES[k] && !SETTING_CHOICES[k].includes(v)) continue;
-    out[k] = v;
+    out[k] = k === 'deobfPasses' ? cleanPasses(v) : v;
   }
   return out;
 }
