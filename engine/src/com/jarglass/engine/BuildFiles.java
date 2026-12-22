@@ -208,10 +208,9 @@ final class BuildFiles {
         return MappingProvider.compareVer(mc, "1.17") >= 0 ? 16 : 8;
     }
 
-    private static final String FABRIC = "https://maven.fabricmc.net/net/fabricmc/", FORGE = "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml",
-            NEO = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
+    private static final String FABRIC = "https://maven.fabricmc.net/net/fabricmc/";
 
-    /** Fills {@link Project#versions}. What the jar does not say is looked up in the loader's own repository, and marked so. */
+    /** Fills {@link Project#versions}. What a Fabric mod does not say is looked up in Fabric's repository, and marked so. */
     private static void versions(Project p) {
         ProjectMeta m = p.meta;
         String mc = m.minecraft.value();
@@ -228,30 +227,13 @@ final class BuildFiles {
                     p.versions.put("yarn_version", ProjectMeta.isVersion(y) ? new ProjectMeta.Known(y, "isimler bu eşlemeyle çözüldü") : ProjectMeta.Known.none("eşleme sürümü okunamadı"));
                 }
             }
-            case "forge", "legacyforge" -> {
-                String major = firstNumber(m.forge.from());
-                p.versions.put("forge_version", mc == null || m.forge.known() ? m.forge
-                        : strip(orNewest(m.forge, FORGE, v -> v.startsWith(mc + "-" + (major == null ? "" : major + "."))), mc + "-"));
-            }
-            case "neoforge" -> {
-                int[] v = MappingProvider.parseVer(mc);
-                String line = mc == null ? null : v[0] == 1 ? v[1] + "." + v[2] + "." : v[0] + "." + v[1] + "." + v[2] + ".";
-                p.versions.put("neoforge_version", line == null || m.neoforge.known() ? m.neoforge : orNewest(m.neoforge, NEO, x -> x.startsWith(line) && plain(x)));
-            }
+            case "forge", "legacyforge" -> p.versions.put("forge_version", m.forge);
+            case "neoforge" -> p.versions.put("neoforge_version", m.neoforge);
             default -> {}
         }
     }
 
     private static boolean plain(String v) { return v.indexOf('-') < 0 && v.indexOf('+') < 0; }
-
-    private static String firstNumber(String from) {
-        Matcher n = Pattern.compile("[\\[(>= ](\\d+)").matcher(from == null ? "" : from);
-        return n.find() ? n.group(1) : null;
-    }
-
-    private static ProjectMeta.Known strip(ProjectMeta.Known k, String prefix) {
-        return k.known() && k.value().startsWith(prefix) ? new ProjectMeta.Known(k.value().substring(prefix.length()), k.from()) : k;
-    }
 
     private static ProjectMeta.Known orNewest(ProjectMeta.Known k, String url, java.util.function.Predicate<String> accept) {
         if (k.known()) return k;
@@ -299,6 +281,9 @@ final class BuildFiles {
             if (mixinGradle(p)) s.append("        maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }\n");
             s.append("        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\n");
         }
+        if (p.needsGame()) // here and not in build.gradle: a plugin without a version stops Gradle before the rest is read
+            s.append("def eksik = [").append(p.versions.keySet().stream().map(k -> "'" + k + "'").collect(Collectors.joining(", "))).append("].findAll { !providers.gradleProperty(it).getOrElse('').trim() }\n")
+                    .append("if (eksik) throw new GradleException(\"gradle.properties içinde sürümü yazılmamış: ${eksik.join(', ')}. Bu bilgi jar'da yok, elle doldurun.\")\n\n");
         return s.append("rootProject.name = ").append(quoted(projectName(p))).append('\n').toString();
     }
 
@@ -318,6 +303,8 @@ final class BuildFiles {
         g.append("// JarGlass üretti. Derlemek için: gradle build   (Java ").append(Math.max(p.java, p.toolchain)).append(" ya da yenisi)\n")
                 .append("// Kaynaklar bytecode'dan geri çevrildi; derleyicinin takıldığı yerler rapor.html ve DECOMPILE_REPORT.md içinde.\n");
         if (p.needsGame()) g.append("// Sürümler gradle.properties dosyasında, her birinin yanında nereden okunduğu yazıyor.\n");
+        List<String> empty = p.unknownVersions();
+        if (!empty.isEmpty()) g.append("// SÜRÜMÜ BİLİNMEYEN, elle doldurulacak: ").append(String.join(", ", empty)).append('\n');
         for (String n : p.notes) g.append("// ").append(note(n)).append('\n');
         g.append('\n');
         String mc = p.meta.minecraft.value();
@@ -335,13 +322,6 @@ final class BuildFiles {
         }
         if (p.kotlin) g.append("    id 'org.jetbrains.kotlin.jvm' version '").append(p.dependencies.kotlin != null ? p.dependencies.kotlin + "'" : "SÜRÜM' // BİLİNMİYOR: Kotlin sürümünü yazın").append('\n');
         g.append("}\n\n");
-        List<String> empty = p.unknownVersions();
-        if (!empty.isEmpty())
-            g.append("// Şu sürümler jar'da yazmıyor: ").append(String.join(", ", empty)).append('\n');
-        if (p.needsGame()) {
-            g.append("def eksik = [").append(p.versions.keySet().stream().map(k -> "'" + k + "'").collect(Collectors.joining(", "))).append("].findAll { !findProperty(it)?.toString()?.trim() }\n")
-                    .append("if (eksik) throw new GradleException(\"gradle.properties içinde sürümü yazılmamış: ${eksik.join(', ')}. Bu bilgi jar'da yok, elle doldurun.\")\n\n");
-        }
         g.append("group = ").append(quoted(p.analysis.modId != null ? p.analysis.modId.replaceAll("[^A-Za-z0-9_.]", "") : "decompiled")).append('\n');
         String v = p.analysis.modVersion;
         boolean fits = v != null && v.matches("[A-Za-z0-9][A-Za-z0-9_.+ -]{0,80}");

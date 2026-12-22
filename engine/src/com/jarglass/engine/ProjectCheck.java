@@ -85,7 +85,7 @@ final class ProjectCheck {
         Files.createDirectories(out);
         String module = main == null ? "" : p.versioned.get(release);
         boolean modular = files.stream().anyMatch(f -> f.getFileName().toString().equals("module-info.java"));
-        List<String> o = new ArrayList<>(List.of("-proc:none", "-nowarn", "-Xlint:none", "-Xmaxerrs", "10000", "-implicit:none"));
+        List<String> o = new ArrayList<>(List.of("-proc:none", "-nowarn", "-Xlint:none", "-Xmaxerrs", "10000", "-implicit:none", "-XDshould-stop.ifError=FLOW"));
         if (p.release() || main != null) o.addAll(List.of("--release", String.valueOf(release)));
         else o.addAll(List.of("-source", String.valueOf(release), "-target", String.valueOf(release)));
         if (main != null && modular && !module.isEmpty()) o.addAll(List.of("--patch-module", module + "=" + main));

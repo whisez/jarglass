@@ -807,7 +807,7 @@ function renderDone() {
             ${dp.securityFindingsCount ? `<dt>Güvenlik Taraması</dt><dd>${fmtNum(dp.securityFindingsCount)} bulgu${highSec ? ` (<span class="c-warn">${highSec} yüksek</span>)` : ''} — rapora bakın</dd>` : ''}
           </dl>`;
         })() : ''}
-        ${perfect ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar DECOMPILE_REPORT.md içinde.</span></div>`}
+        ${perfect ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar raporda.</span></div>`}
       </div>
       <div class="glass panel">
         <div class="panel-title">${icon('external')}Aç</div>
@@ -815,7 +815,8 @@ function renderDone() {
           <button class="btn" id="dFolder">${icon('folder')}Klasörü aç</button>
           ${ev.zip ? `<button class="btn" id="dZip">${icon('zip')}ZIP'i göster</button>` : ''}
           <button class="btn" id="dCode">${icon('external')}VS Code'da aç</button>
-          <button class="btn" id="dReport">${icon('report')}Rapor</button>
+          ${ev.report ? `<button class="btn accent" id="dHtml">${icon('report')}Raporu aç</button>` : ''}
+          <button class="btn" id="dReport">${icon('report')}Rapor metni</button>
           <button class="btn" id="dQuality">${icon('gauge')}Kalite raporu</button>
           ${!perfect || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
             ? `<button class="btn" id="dAiHelp">${icon('help')}AI yardımı</button>` : ''}
@@ -837,6 +838,7 @@ function renderDone() {
   $('#dFolder').addEventListener('click', () => jg.open(ev.output));
   if (ev.zip) $('#dZip').addEventListener('click', () => jg.show(ev.zip));
   $('#dCode').addEventListener('click', async () => { if (!(await jg.vscode(ev.output))) toast('VS Code bulunamadı', 'err'); });
+  if (ev.report) $('#dHtml').addEventListener('click', async () => { if (!(await jg.report(ev.output))) toast('Rapor açılamadı', 'err', 5000, 'rapor.html taşınmış ya da silinmiş olabilir.'); });
   $('#dReport').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'DECOMPILE_REPORT.md'); });
   $('#dQuality').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'KALITE_RAPORU.md'); });
   if ($('#dAiHelp')) $('#dAiHelp').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'AI_YARDIM.md'); });

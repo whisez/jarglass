@@ -24,13 +24,13 @@ final class SourceTidy {
     private static final Pattern ERROR_LINE = Pattern.compile("^satır (\\d+):");
 
     /** Tidies every source of an archive and corrects the line numbers in the compiler's report. @return {files changed, imports dropped} */
-    static int[] all(Map<String, Path> saved, CompileRepair.Report compile) {
+    static int[] all(Map<String, Path> saved, CompileRepair.Report compile, int java) {
         AtomicInteger changed = new AtomicInteger(), dropped = new AtomicInteger();
         saved.entrySet().parallelStream().forEach(e -> {
             if (!e.getValue().toString().endsWith(".java")) return;
             try {
                 String before = Files.readString(e.getValue(), StandardCharsets.UTF_8);
-                Result r = tidy(before);
+                Result r = tidy(java > 0 && java < 10 ? withoutVar(before) : before);
                 if (r.text.equals(before)) return;
                 Files.writeString(e.getValue(), r.text, StandardCharsets.UTF_8);
                 changed.incrementAndGet();
@@ -39,6 +39,13 @@ final class SourceTidy {
             } catch (IOException | RuntimeException keepAsIs) { /* the untidy file is still right */ }
         });
         return new int[]{changed.get(), dropped.get()};
+    }
+
+    private static final Pattern VAR_CAST = Pattern.compile("(?m)^(\\s*)var (\\w+ = \\()([\\w.]+(?:<[\\w.<>?, ]*>)?)( & )");
+
+    /** Vineflower writes "var r = (A & B)x" for an intersection type; before Java 10 there is no var, and A is what such a variable was declared as. */
+    static String withoutVar(String src) {
+        return src.contains("var ") ? VAR_CAST.matcher(src).replaceAll("$1$3 $2$3$4") : src;
     }
 
     private static String move(String error, int[] line) {
@@ -78,9 +85,7 @@ final class SourceTidy {
                 continue;
             }
             String s = lines[i];
-            if (!inside[i]) s = untab(s);
-            boolean opens = i + 1 < lines.length && inside[i + 1] && s.contains("\"\"\""); // blanks behind the opening quotes do not count either
-            if (!inside[i] || opens) s = s.stripTrailing();
+            if (!inside[i]) s = untab(s).stripTrailing();
             boolean blank = s.isEmpty() && !inside[i];
             if (blank && (out.isEmpty() || out.get(out.size() - 1).isEmpty())) { map[i] = Math.max(0, out.size() - 1); continue; }
             map[i] = out.size();

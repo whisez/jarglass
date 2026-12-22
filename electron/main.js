@@ -592,6 +592,13 @@ handle('fs:read', async (_e, file) => {
 
 // Yalnız klasör açılır: çıktıdaki bir dosya (ör. JAR'dan kopyalanmış .bat) yanlışlıkla çalıştırılamaz.
 handle('shell:open', (_e, p) => (insideAllowed(p) && fs.existsSync(p) && fs.statSync(p).isDirectory() ? shell.openPath(p) : 'not allowed'));
+// Tek istisna motorun yazdığı rapor. Yolu arayüz vermez: yalnız çıktı klasörünün kökündeki sabit ada bakılır (JAR'dan kopyalananlar src/main/resources altındadır).
+handle('shell:report', (_e, dir) => {
+  if (!isStr(dir, 32767) || !allowedRoots.has(path.resolve(dir)) || !isOutput(dir)) return false;
+  const file = path.join(path.resolve(dir), 'rapor.html');
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  return shell.openPath(file).then((why) => why === '');
+});
 handle('shell:show', (_e, p) => {
   if (!isStr(p, 32767) || !(insideAllowed(p) || revealable.has(path.resolve(p)))) return false;
   shell.showItemInFolder(p);

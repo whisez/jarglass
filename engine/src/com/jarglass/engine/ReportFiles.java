@@ -307,7 +307,7 @@ final class ReportFiles {
         tile(b, num((Integer) sum.get("missing") + damaged.size()), "kaynağı olmayan sınıf", num(sum.get("missing")) + " çıkarılamadı, " + num(damaged.size()) + " bozuk");
         b.append("</section>\n");
 
-        boolean good = build != null && build.check != null && build.check.ok() && build.project.unknownVersions().isEmpty();
+        boolean good = build != null && build.check != null && build.check.ok() && build.project.unknownVersions().isEmpty() && totals.closedVaults.isEmpty();
         boolean bad = build == null || build.check != null && build.check.skipped == null && !build.check.ok();
         b.append("<section class=\"box ").append(good ? "ok" : bad ? "err" : "warn").append("\"><h2>Proje derlemesi</h2><p>").append(esc(projectText())).append("</p>");
         if (build != null) {
@@ -331,7 +331,7 @@ final class ReportFiles {
                 b.append("</p>");
             }
             if (build.check != null && !build.check.failed.isEmpty())
-                pairs(b, "Birlikte derlerken hata veren dosyalar", "Dosya", "İlk hata", new ArrayList<>(build.check.failed.entrySet()), false);
+                pairs(b, "Birlikte derlerken hata veren dosyalar", "Dosya", "İlk hata", new ArrayList<>(build.check.failed.entrySet()));
         }
         b.append("</section>\n");
 
@@ -372,7 +372,7 @@ final class ReportFiles {
         b.append("<section><h2>Hangi motor, neden</h2><p>Varsayılan motor Vineflower 1.12. ").append(!cfg.cfrFallback ? "Onarım kapalıydı, başka motor denenmedi."
                 : (swapped > 0 ? "Vineflower'ın çözemediği " + num(swapped) + " metot başka motordan alındı (" + engines() + "). " : "")
                 + (why.isEmpty() ? "Derleyici denetiminde motor değiştirmek gerekmedi." : "Derleyici denetiminde aşağıdaki sınıflarda değişiklik yapıldı; değişiklik yalnız derleyicinin şikâyeti ya da asıl bytecode'dan fark azalıyorsa kaldı.")).append("</p>");
-        if (!why.isEmpty()) pairs(b, null, "Sınıf", "Ne yapıldı, neden", why, true);
+        if (!why.isEmpty()) pairs(b, null, "Sınıf", "Ne yapıldı, neden", why);
         b.append("</section>\n");
 
         List<Map.Entry<String, String>> errors = new ArrayList<>(), libs = new ArrayList<>(), odd = new ArrayList<>();
@@ -440,12 +440,12 @@ final class ReportFiles {
     }
     private static void section(StringBuilder b, String title, String about, String key, String value, List<Map.Entry<String, String>> rows) {
         b.append("<section><h2>").append(title).append(" <span class=\"n\">").append(num(rows.size())).append("</span></h2><p>").append(about).append("</p>");
-        pairs(b, null, key, value, rows, true);
+        pairs(b, null, key, value, rows);
         b.append("</section>\n");
     }
-    private static void pairs(StringBuilder b, String title, String key, String value, List<Map.Entry<String, String>> rows, boolean tall) {
+    private static void pairs(StringBuilder b, String title, String key, String value, List<Map.Entry<String, String>> rows) {
         if (title != null) b.append("<h3>").append(title).append(" <span class=\"n\">").append(num(rows.size())).append("</span></h3>");
-        b.append(tall ? "<div class=\"tbl tall\"><table><thead><tr><th>" : "<div class=\"tbl tall\"><table><thead><tr><th>").append(key).append("</th><th>").append(value).append("</th></tr></thead><tbody>\n");
+        b.append("<div class=\"tbl tall\"><table><thead><tr><th>").append(key).append("</th><th>").append(value).append("</th></tr></thead><tbody>\n");
         for (Map.Entry<String, String> r : rows.subList(0, Math.min(ROWS, rows.size())))
             b.append("<tr><td><code>").append(esc(r.getKey())).append("</code></td><td>").append(esc(cut(r.getValue()))).append("</td></tr>\n");
         b.append("</tbody></table></div>");

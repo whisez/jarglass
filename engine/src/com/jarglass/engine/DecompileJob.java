@@ -1450,7 +1450,7 @@ public final class DecompileJob {
 
     /** Writes the Gradle project and tries to compile it. */
     private ReportFiles.Build writeProject(Path outRoot, List<Unit> units) {
-        for (Unit u : units) SourceTidy.all(u.saved, u.compile);
+        for (Unit u : units) SourceTidy.all(u.saved, u.compile, u.analysis.javaMajor - 44);
         try {
             BuildFiles.Project p = BuildFiles.collect(outRoot, units, mcVersionUsed, mappingInfo, cfg);
             BuildFiles.write(p);
@@ -1458,8 +1458,9 @@ public final class DecompileJob {
             for (String v : p.unknownVersions()) warn("gradle.properties: " + v + " bilinmiyor, elle doldurulmalı (" + p.versions.get(v).from() + ")");
             ProjectCheck.Result c = cfg.cfrFallback ? ProjectCheck.run(p, tmp, 120_000) : null;
             if (c != null && c.skipped == null)
-                (c.ok() ? (java.util.function.Consumer<String>) Out::ok : (java.util.function.Consumer<String>) Out::warn).accept("Proje bütün olarak derlendi: "
-                        + (c.ok() ? c.files + " dosya, hata yok" : c.files + " dosyanın " + c.failed.size() + " tanesinde toplam " + c.errors + " hata" + (c.incomplete() ? " (eksik kitaplıklar dahil)" : "")));
+                (c.ok() ? (java.util.function.Consumer<String>) Out::ok : (java.util.function.Consumer<String>) Out::warn).accept(
+                        c.ok() ? "Proje bütün olarak derlendi: " + c.files + " dosya, hata yok"
+                                : "Proje bütün olarak derlenmiyor: " + c.files + " dosyanın " + c.failed.size() + " tanesinde toplam " + c.errors + " hata" + (c.incomplete() ? " (eksik kitaplıklar dahil)" : ""));
             return new ReportFiles.Build(p, c);
         } catch (Exception e) {
             warn("Gradle dosyaları yazılamadı: " + e.getMessage());
