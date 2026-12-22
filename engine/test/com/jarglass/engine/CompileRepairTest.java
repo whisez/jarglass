@@ -52,6 +52,8 @@ class CompileRepairTest {
         same("void f(Runnable r, int n) { for (int i = 0; i < n; i++) r.run(); }", "void f(Runnable r, int n) { int i = 0; while (i < n) { r.run(); ++i; } }");
         same("String f(int a, Object b) { return \"x=\" + a + ',' + b; }", "String f(int a, Object b) { return \"x=\" + a + \",\" + b; }"); // StringBuilder against invokedynamic
         same("java.util.function.Supplier<String> f(Object o) { return o::toString; }", "java.util.function.Supplier<String> f(Object o) { return () -> o.toString(); }");
+        same("int f(int a) { return a - 5; }", "int f(int a) { return a + -5; }");
+        same("int f(int a) { if (a > 3) return 1; return 0; }", "int f(int a) { return a > 3 ? 1 : 0; }");
         same("class I { int g() { return h; } } int h;", "class I { int g() { return T.this.h; } } int h;");
     }
 
@@ -63,6 +65,8 @@ class CompileRepairTest {
         differs("String f(Object a, Object b) { return a.toString() + b.toString().trim() + a.hashCode(); }", "String f(Object a, Object b) { return a.toString() + b.toString().trim() + b.toString().trim() + a.hashCode(); }");
         differs("Object f(Object o) { return o; }", "Object f(Object o) { return (String) o; }");
         differs("int f() { return 1000; }", "int f() { return 1001; }");
+        differs("int f() { return 5; }", "int f() { return -5; }");
+        differs("int f(int a) { return a > 3 ? 1 : 0; }", "int f(int a) { return a > 3 ? 1 : -1; }");
     }
 
     private static final String LOOP = "int p; int f(String s) { %s while (p < s.length()) { switch (s.charAt(p)) { case 'a': case 'b': p++; continue%s; %s } } return p * 10; }";

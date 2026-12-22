@@ -58,6 +58,7 @@ final class CompileRepair {
     private final java.util.function.Function<String, byte[]> original;
     private final int threads;
     private final long deadline;
+    private volatile boolean closed;
     private final List<StandardJavaFileManager> managers = Collections.synchronizedList(new ArrayList<>());
     private final ThreadLocal<StandardJavaFileManager> manager;
     private final JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
@@ -178,6 +179,7 @@ final class CompileRepair {
                 else { Complaint c = it.complaints.get(0); rep.firstError.put(it.name, "satır " + c.line + ": " + c.text.lines().findFirst().orElse(c.code)); }
             }
         } finally {
+            closed = true;
             pool.shutdownNow();
             helpers.shutdownNow();
             for (StandardJavaFileManager fm : List.copyOf(managers)) try { fm.close(); } catch (IOException ignored) {}
@@ -308,7 +310,8 @@ final class CompileRepair {
         return false;
     }
 
-    private static void save(Item it) {
+    private void save(Item it) {
+        if (closed) return; // a late thread: the files belong to the next step by now
         try { Files.writeString(it.path, it.text, StandardCharsets.UTF_8); } catch (IOException ignored) {}
     }
 
@@ -579,7 +582,7 @@ final class CompileRepair {
     }
 
     /** Says in the source itself which methods compile but do not seem to do what the original does. */
-    private static void warnInSource(Item it) {
+    private void warnInSource(Item it) {
         int[] lines = AstMethodSplicer.lineStarts(it.text);
         TreeMap<Integer, String> insert = new TreeMap<>(Comparator.reverseOrder());
         for (AstMethodSplicer.Member m : members(it.text))
