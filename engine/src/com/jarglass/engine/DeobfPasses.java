@@ -2,11 +2,14 @@ package com.jarglass.engine;
 
 import com.jarglass.engine.deobf.DeobfPipeline;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
 import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.BasicInterpreter;
+import org.objectweb.asm.tree.analysis.BasicValue;
+import org.objectweb.asm.tree.analysis.Frame;
 
 import java.util.*;
 
@@ -24,6 +27,11 @@ final class DeobfPasses {
         final Devirt.Stats vm = new Devirt.Stats();
         final DeobfPipeline.Report pipeline = new DeobfPipeline.Report();
         final Map<String, Outcome> passes = new LinkedHashMap<>();
+        final Opaque.Stats opaque = new Opaque.Stats();
+        final Unflatten.Stats flat = new Unflatten.Stats();
+        final Reflection.Stats reflect = new Reflection.Stats();
+        /** Entries an earlier step rewrote. */
+        final Set<String> touched = new HashSet<>();
         /** Encrypted archives that were found and could not be opened. */
         final List<String> closedVaults = new ArrayList<>();
     }
@@ -42,8 +50,8 @@ final class DeobfPasses {
         }
     }
 
-    private interface Step { void run(Map<String, byte[]> entries, Totals t, Map<String, String> renames) throws Exception; }
-    private record Pass(String id, String label, Step step) {}
+    interface Step { void run(Map<String, byte[]> entries, Totals t, Map<String, String> renames) throws Exception; }
+    record Pass(String id, String label, Step step) {}
 
     /** id -> pass, in the default order. The ids are stored in the user's settings: never rename one. */
     private static final Map<String, Pass> ALL = new LinkedHashMap<>();
@@ -51,41 +59,47 @@ final class DeobfPasses {
     static {
         add("vm", "Sanal makine (Radon VM)", (e, t, r) -> Devirt.apply(e, t.vm));
         add("calls", "Gizlenmiş çağrılar", (e, t, r) -> HiddenCalls.apply(e, t.calls));
-        add("zkm", "ZKM · Allatori · Unicode adlar", (e, t, r) -> {
+        add("reflect", "Yansıma (reflection) çağrıları", (e, t, r) -> Reflection.apply(e, t.reflect));
+        add("zkm", "ZKM · Allatori · sabitler · Unicode adlar", (e, t, r) -> {
             DeobfPipeline.Report p = DeobfPipeline.run(e);
             t.pipeline.mergeFrom(p);
             r.putAll(p.classRenames);
         });
         add("flow", "Sahte dallar ve try/catch", (e, t, r) -> FlowClean.apply(e, t.flow));
         add("strings", "Şifreli metin ve sayılar", (e, t, r) -> StringDecrypt.apply(e, t.strings));
-        add("leftovers", "Koruma kalıntıları", (e, t, r) -> FlowClean.strip(e, t.flow));
-        add("fold", "Sabit koşul ve ölü kod", (e, t, r) -> {
+        add("fold", "Sabit hesap, sahte koşul ve ölü kod", (e, t, r) -> {
             Set<String> pools = new HashSet<>();
             for (Map.Entry<String, byte[]> c : e.entrySet())
                 if (JarContents.isClass(c.getKey())) try { Deobf.collectExternalFieldRefs(c.getValue(), pools); } catch (RuntimeException ignored) {}
             for (Map.Entry<String, byte[]> c : e.entrySet())
                 if (JarContents.isClass(c.getKey())) try { c.setValue(Deobf.apply(c.getValue(), pools, t.strings)); } catch (RuntimeException ignored) {}
+            Opaque.apply(e, t.opaque);
         });
+        add("flatten", "Düzleştirilmiş akış", (e, t, r) -> Unflatten.apply(e, t.flat));
+        add("leftovers", "Koruma kalıntıları", (e, t, r) -> FlowClean.strip(e, t.touched, t.flow));
     }
 
     static List<String> ids() { return new ArrayList<>(ALL.keySet()); }
 
-    /** @param order pass ids to run, in this order; null or empty for all in the default order. @return class renames */
+    /** @param order pass ids to run, in this order; null for all in the default order. @return class renames */
     static Map<String, String> run(Map<String, byte[]> entries, List<String> order, Totals totals) {
+        List<Pass> todo = new ArrayList<>();
+        for (String id : order == null ? ids() : new LinkedHashSet<>(order)) if (ALL.containsKey(id)) todo.add(ALL.get(id));
+        return run(entries, totals, todo);
+    }
+
+    static Map<String, String> run(Map<String, byte[]> entries, Totals totals, List<Pass> todo) {
         Map<String, String> renames = new LinkedHashMap<>();
-        List<String> todo = order == null ? ids() : order;
-        for (String id : todo) {
-            Pass p = ALL.get(id);
-            if (p == null) continue;
+        for (Pass p : todo) {
             Out.stage("remap", p.label + " çözülüyor");
-            Outcome o = totals.passes.computeIfAbsent(id, k -> new Outcome(p.id, p.label));
+            Outcome o = totals.passes.computeIfAbsent(p.id, k -> new Outcome(p.id, p.label));
             long t0 = System.currentTimeMillis();
             Map<String, byte[]> before = new HashMap<>();
             for (Map.Entry<String, byte[]> e : entries.entrySet()) if (JarContents.isClass(e.getKey())) before.put(e.getKey(), e.getValue());
             Map<String, String> renamed = new LinkedHashMap<>();
             try {
                 p.step.run(entries, totals, renamed);
-                check(entries, before, renamed, o);
+                check(entries, before, renamed, o, totals.touched);
             } catch (Throwable t) {
                 o.error = String.valueOf(t);
                 restore(entries, before);
@@ -103,16 +117,21 @@ final class DeobfPasses {
         entries.putAll(before);
     }
 
-    private static void check(Map<String, byte[]> entries, Map<String, byte[]> before, Map<String, String> renamed, Outcome o) {
+    private static void check(Map<String, byte[]> entries, Map<String, byte[]> before, Map<String, String> renamed, Outcome o, Set<String> touched) {
         List<String> changed = new ArrayList<>();
-        for (Map.Entry<String, byte[]> e : entries.entrySet())
-            if (JarContents.isClass(e.getKey()) && before.get(e.getKey()) != e.getValue() && !Arrays.equals(before.get(e.getKey()), e.getValue())) changed.add(e.getKey());
+        for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+            byte[] old = before.get(e.getKey());
+            if (!JarContents.isClass(e.getKey()) || old == e.getValue()) continue;
+            // written again without a real difference: the original file is the better one to keep
+            if (old != null && sameCode(old, e.getValue())) e.setValue(old);
+            else changed.add(e.getKey());
+        }
         if (changed.isEmpty() && entries.size() >= before.size()) return;
         Set<String> bad = new LinkedHashSet<>();
         for (String k : changed) {
-            byte[] old = before.get(k);
-            if (sound(entries.get(k)) || old != null && !sound(old)) continue;
-            bad.add(k);
+            byte[] old = before.get(k), now = checked(entries.get(k));
+            if (now != null) entries.put(k, now);
+            else if (old == null || sound(old)) bad.add(k);
         }
         // undoing single classes only makes sense while every class still has its old name
         boolean single = renamed.isEmpty();
@@ -129,24 +148,62 @@ final class DeobfPasses {
                 restore(entries, before);
                 renamed.clear();
                 bad.addAll(changed);
-            } else return; // a renamed class that cannot be analysed is still more useful than an unreadable name
+            } else bad.clear(); // a renamed class that cannot be analysed is still more useful than an unreadable name
         }
+        for (String k : changed) if (!bad.contains(k)) touched.add(k);
         o.undone += bad.size();
         o.changed += Math.max(0, changed.size() - bad.size());
     }
 
-    /** Every method can be walked from start to end without running out of stack or code. */
-    static boolean sound(byte[] b) {
+    /** Equal once the parts every rewrite drops or recomputes (stack maps, stack sizes, constant order) are left out. */
+    static boolean sameCode(byte[] a, byte[] b) {
+        return Arrays.equals(a, b) || Arrays.equals(bare(a), bare(b));
+    }
+
+    private static byte[] bare(byte[] b) {
         try {
             ClassNode cn = new ClassNode();
-            new ClassReader(b).accept(cn, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+            new ClassReader(b).accept(cn, ClassReader.SKIP_FRAMES);
+            for (MethodNode m : cn.methods) m.maxStack = m.maxLocals = 0;
+            ClassWriter cw = new ClassWriter(0);
+            cn.accept(cw);
+            return cw.toByteArray();
+        } catch (RuntimeException e) {
+            return b;
+        }
+    }
+
+    /** Every method can be walked from start to end without running out of stack or code. */
+    static boolean sound(byte[] b) { return checked(b) != null; }
+
+    /**
+     * Null when a method cannot be walked. The stack size is measured on the way: ASM's COMPUTE_MAXS forgets the caught
+     * exception that is already on the stack when a handler starts, so what it writes can be one too small.
+     */
+    private static byte[] checked(byte[] b) {
+        try {
+            ClassNode cn = new ClassNode();
+            new ClassReader(b).accept(cn, ClassReader.SKIP_FRAMES);
+            boolean small = false;
             for (MethodNode m : cn.methods) {
                 if (m.instructions.size() == 0 || m.instructions.size() > 40_000) continue;
-                new Analyzer<>(new BasicInterpreter()).analyze(cn.name, m);
+                int declared = m.maxStack, need = 0;
+                m.maxStack += 16;
+                for (Frame<BasicValue> f : new Analyzer<>(new BasicInterpreter()).analyze(cn.name, m)) {
+                    int size = 0;
+                    if (f != null) for (int i = 0; i < f.getStackSize(); i++) size += f.getStack(i).getSize();
+                    // the frame is the one before the instruction; what it pushes shows up in the next one
+                    need = Math.max(need, size);
+                }
+                m.maxStack = Math.max(declared, need);
+                small |= need > declared;
             }
-            return true;
+            if (!small) return b;
+            ClassWriter cw = new ClassWriter(0);
+            cn.accept(cw);
+            return cw.toByteArray();
         } catch (Exception | StackOverflowError e) {
-            return false;
+            return null;
         }
     }
 

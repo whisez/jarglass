@@ -95,6 +95,7 @@ final class StringDecrypt {
                     } catch (Throwable ignored) {}
                 }
                 if (!changed) continue;
+                openLazyPools(ctx, cn);
                 ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
                 cn.accept(cw);
                 entries.put(e.getValue(), cw.toByteArray());
@@ -216,6 +217,7 @@ final class StringDecrypt {
                         else instanceDecryptors.add(cn.name + "." + m.name + m.desc);
                     }
                 }
+            dropPlainCallers();
             // static fields written only by their own static initialiser
             Map<String, Boolean> onlyClinit = new HashMap<>();
             for (ClassNode cn : classes.values())
@@ -268,10 +270,11 @@ final class StringDecrypt {
                             && !onlyClinit.containsKey(cn.name + "." + f.name))
                         constFields.put(cn.name + "." + f.name, f.value);
             for (String f : numberPools(onlyClinit)) poolFields.add(f);
+            Set<String> written = changedElements();
             for (Map.Entry<String, Boolean> e : onlyClinit.entrySet()) {
                 if (!e.getValue()) continue;
                 String owner = e.getKey().substring(0, e.getKey().lastIndexOf('.'));
-                if (!suspicious.contains(owner)) continue;
+                if (!suspicious.contains(owner) || written.contains(e.getKey())) continue;
                 ClassNode cn = classes.get(owner);
                 String name = e.getKey().substring(owner.length() + 1);
                 FieldNode fn = field(cn, name);
@@ -280,6 +283,49 @@ final class StringDecrypt {
                 if (fn.desc.startsWith("[") || k == 'I' || k == 'J' || (k != 'L' && obfuscatedName(name))
                         || fn.desc.equals("Ljava/lang/String;") && (fn.access & Opcodes.ACC_FINAL) != 0) poolFields.add(e.getKey());
             }
+        }
+
+        /**
+         * Static arrays whose elements the program changes later ({@code counts[3]++}): their first contents say nothing
+         * about a read. A cache that fills an empty slot ({@code if (pool[i] == null) pool[i] = ...}) does not count.
+         */
+        private Set<String> changedElements() {
+            Set<String> out = new HashSet<>();
+            for (ClassNode cn : classes.values())
+                for (MethodNode m : cn.methods) {
+                    if (m.name.equals("<clinit>") || m.instructions.size() == 0 || m.instructions.size() > MAX_METHOD_INSNS) continue;
+                    boolean table = false, store = false, cache = false;
+                    for (AbstractInsnNode in : m.instructions) {
+                        int op = in.getOpcode();
+                        table |= op == Opcodes.GETSTATIC && ((FieldInsnNode) in).desc.startsWith("[");
+                        store |= op >= Opcodes.IASTORE && op <= Opcodes.SASTORE;
+                        if (op == Opcodes.AALOAD) {
+                            AbstractInsnNode n = next(in);
+                            while (n != null && (n.getOpcode() == Opcodes.DUP || n.getOpcode() == Opcodes.ASTORE || n.getOpcode() == Opcodes.ALOAD)) n = next(n);
+                            cache |= n != null && (n.getOpcode() == Opcodes.IFNULL || n.getOpcode() == Opcodes.IFNONNULL);
+                        }
+                    }
+                    if (!table || !store) continue;
+                    try {
+                        // where an array comes from, followed through local variables
+                        SourceInterpreter origin = new SourceInterpreter(Opcodes.ASM9) {
+                            @Override public SourceValue copyOperation(AbstractInsnNode in, SourceValue v) { return v; }
+                        };
+                        MethodNode copy = new MethodNode(Opcodes.ASM9, m.access, m.name, m.desc, null, null);
+                        m.accept(copy);
+                        copy.maxStack += 16;
+                        Frame<SourceValue>[] frames = new org.objectweb.asm.tree.analysis.Analyzer<>(origin).analyze(cn.name, copy);
+                        int i = 0;
+                        for (AbstractInsnNode in : copy.instructions) {
+                            Frame<SourceValue> f = frames[i++];
+                            int op = in.getOpcode();
+                            if (f == null || op < Opcodes.IASTORE || op > Opcodes.SASTORE || op == Opcodes.AASTORE && cache) continue;
+                            for (AbstractInsnNode s : f.getStack(f.getStackSize() - 3).insns)
+                                if (s.getOpcode() == Opcodes.GETSTATIC) out.add(((FieldInsnNode) s).owner + "." + ((FieldInsnNode) s).name);
+                        }
+                    } catch (AnalyzerException | RuntimeException ignored) {}
+                }
+            return out;
         }
 
         /**
@@ -297,8 +343,8 @@ final class StringDecrypt {
                         if (m.name.equals("<clinit>")) continue;
                         for (AbstractInsnNode in : m.instructions) {
                             if (!(in instanceof FieldInsnNode g) || !g.owner.equals(cn.name) || !g.name.equals(f.name)) continue;
-                            AbstractInsnNode idx = next(in), load = idx == null ? null : next(idx), then = load == null ? null : next(load);
-                            if (idx == null || !isPush(idx) || load == null || load.getOpcode() != Opcodes.IALOAD && load.getOpcode() != Opcodes.LALOAD) { odd++; continue; }
+                            AbstractInsnNode load = constantRead(in, g), then = load == null ? null : next(load);
+                            if (load == null) { odd++; continue; }
                             reads++;
                             if (then != null && (isArith(then.getOpcode()) || then.getOpcode() == Opcodes.I2L)) mixed++;
                         }
@@ -306,6 +352,51 @@ final class StringDecrypt {
                     if (odd == 0 && reads >= 2 && mixed == reads) found.add(cn.name + "." + f.name);
                 }
             return found;
+        }
+
+        /** The IALOAD/LALOAD that consumes the table, when its index is built from literals and the table itself. */
+        private static AbstractInsnNode constantRead(AbstractInsnNode table, FieldInsnNode f) {
+            Deque<Character> st = new ArrayDeque<>(List.of('a'));
+            for (AbstractInsnNode in = next(table); in != null; in = next(in)) {
+                int op = in.getOpcode();
+                if (isPush(in)) st.push('n');
+                else if (op == Opcodes.GETSTATIC && ((FieldInsnNode) in).owner.equals(f.owner) && ((FieldInsnNode) in).name.equals(f.name)) st.push('a');
+                else if (op == Opcodes.IALOAD || op == Opcodes.LALOAD) {
+                    if (st.size() < 2 || st.pop() != 'n' || st.pop() != 'a') return null;
+                    if (st.isEmpty()) return in;
+                    st.push('n');
+                } else if (isArith(op)) {
+                    if (st.size() < 3 || st.pop() != 'n' || st.pop() != 'n') return null;
+                    st.push('n');
+                } else if (op != Opcodes.INEG && op != Opcodes.LNEG && op != Opcodes.L2I && op != Opcodes.I2L || st.peek() != 'n') return null;
+            }
+            return null;
+        }
+
+        /**
+         * A cipher takes in gibberish. A method whose literal arguments are mostly readable text is part of the program
+         * (its own encoder, a checksum) and its calls stay as they are.
+         */
+        private void dropPlainCallers() {
+            Map<String, int[]> seen = new HashMap<>(); // {readable, judged}
+            for (ClassNode cn : classes.values())
+                for (MethodNode m : cn.methods)
+                    for (AbstractInsnNode in : m.instructions) {
+                        if (!(in instanceof MethodInsnNode mi)) continue;
+                        String key = mi.owner + "." + mi.name + mi.desc;
+                        if (!decryptors.contains(key) && !instanceDecryptors.contains(key)) continue;
+                        AbstractInsnNode a = prevReal(in);
+                        for (int k = 0; k < 4 && a != null; k++, a = prevReal(a)) {
+                            if (a instanceof LdcInsnNode l && l.cst instanceof String s) {
+                                if (s.trim().length() < 4) continue;
+                                int[] n = seen.computeIfAbsent(key, x -> new int[2]);
+                                n[1]++;
+                                if (readable(s)) n[0]++;
+                            } else if (!isPush(a)) break;
+                        }
+                    }
+            for (Map.Entry<String, int[]> e : seen.entrySet())
+                if (e.getValue()[0] * 2 > e.getValue()[1]) { decryptors.remove(e.getKey()); instanceDecryptors.remove(e.getKey()); }
         }
 
         boolean candidate(ClassNode cn, MethodNode m) {
@@ -609,6 +700,41 @@ final class StringDecrypt {
         return false;
     }
 
+    /** Mostly words: letters in ordinary case with a vowel in every group. */
+    static boolean readable(String s) {
+        int letters = 0, good = 0, other = 0;
+        for (int i = 0; i < s.length(); ) {
+            char c = s.charAt(i);
+            if (c < 32 && c != '\n' && c != '\t' && c != '\r' || c >= 0x250) return false;
+            if (!Character.isLetter(c)) { if (c != ' ') other++; i++; continue; }
+            int from = i, upper = 0;
+            boolean vowel = false;
+            for (; i < s.length() && Character.isLetter(s.charAt(i)); i++) {
+                char x = s.charAt(i);
+                if (Character.isUpperCase(x) && i > from) upper++;
+                vowel |= "aeiouyıöüâî".indexOf(Character.toLowerCase(x)) >= 0;
+            }
+            int n = i - from;
+            letters += n;
+            if (vowel && (upper == 0 || upper == n - 1)) good += n;
+        }
+        return letters >= 4 && good * 10 >= letters * 8 && other * 2 <= letters;
+    }
+
+    /** "abc".length(), Integer.parseInt("12"): ordinary code too, so only folded where the number feeds a calculation. */
+    private static boolean feedsMaths(AbstractInsnNode in) {
+        MethodInsnNode mi = (MethodInsnNode) in;
+        boolean common = mi.owner.equals("java/lang/String") && !mi.desc.startsWith("(L")
+                || mi.name.equals("parseInt") && mi.desc.equals("(Ljava/lang/String;)I") || mi.name.equals("parseLong") && mi.desc.equals("(Ljava/lang/String;)J");
+        if (!common) return true;
+        AbstractInsnNode n = next(in);
+        if (n != null && isPush(n)) n = next(n);
+        if (n == null) return false;
+        int op = n.getOpcode();
+        return isArith(op) || op == Opcodes.POP || op == Opcodes.POP2 || op >= Opcodes.INEG && op <= Opcodes.DNEG || op >= Opcodes.I2L && op <= Opcodes.IF_ICMPLE
+                || op == Opcodes.TABLESWITCH || op == Opcodes.LOOKUPSWITCH;
+    }
+
     private static boolean simpleParams(String desc) {
         for (Type t : Type.getArgumentTypes(desc)) {
             int s = t.getSort();
@@ -788,6 +914,9 @@ final class StringDecrypt {
         final String owner, method;
         final Map<AbstractInsnNode, Object> results = new IdentityHashMap<>();
 
+        /** Arrays made by the analysed method itself; the ones read from fields belong to the sandbox and are never written. */
+        private final Set<Object> own = Collections.newSetFromMap(new IdentityHashMap<>());
+
         MethodNode clinit; // set when analysing the owner's static initialiser
         Object[] paramValues; // per argument: a constant every caller passes (Branchlock keys), else UNKNOWN
         Set<Integer> paramSlots = new HashSet<>();
@@ -826,7 +955,8 @@ final class StringDecrypt {
         @Override public CV newParameterValue(boolean isInstanceMethod, int local, Type type) {
             if (paramValues != null && local < slotToArg.length && slotToArg[local] >= 0) {
                 Object v = paramValues[slotToArg[local]];
-                return new CV(type.getSize(), v instanceof Object[] arr ? arr.clone() : v);
+                if (v instanceof Object[] arr) own.add(v = arr.clone());
+                return new CV(type.getSize(), v);
             }
             return newValue(type);
         }
@@ -942,6 +1072,7 @@ final class StringDecrypt {
                     if (k && x instanceof Integer len && len > 0 && len <= 64 && ((TypeInsnNode) in).desc.equals("java/lang/Object")) {
                         Object[] arr = new Object[len];
                         Arrays.fill(arr, Emulator.UNKNOWN);
+                        own.add(arr);
                         return new CV(1, arr);
                     }
                     return unknown(1);
@@ -972,8 +1103,8 @@ final class StringDecrypt {
                 if (!a.known() || !b.known()) return unknown(1);
                 return new CV(1, switch (op) {
                     case Opcodes.LCMP -> Long.compare((Long) a.v, (Long) b.v);
-                    case Opcodes.FCMPL, Opcodes.FCMPG -> Float.isNaN((Float) a.v) || Float.isNaN((Float) b.v) ? (op == Opcodes.FCMPG ? 1 : -1) : Float.compare((Float) a.v, (Float) b.v);
-                    default -> Double.isNaN((Double) a.v) || Double.isNaN((Double) b.v) ? (op == Opcodes.DCMPG ? 1 : -1) : Double.compare((Double) a.v, (Double) b.v);
+                    case Opcodes.FCMPL, Opcodes.FCMPG -> compare((Float) a.v, (Float) b.v, op == Opcodes.FCMPG);
+                    default -> compare((Double) a.v, (Double) b.v, op == Opcodes.DCMPG);
                 });
             }
             int size = switch (op) {
@@ -992,7 +1123,7 @@ final class StringDecrypt {
 
         @Override public CV ternaryOperation(AbstractInsnNode in, CV a, CV b, CV c) {
             // filling a tracked Object[] (a call's packed arguments); anything not constant poisons that slot
-            if (in.getOpcode() == Opcodes.AASTORE && a.known() && a.v instanceof Object[] arr && b.known() && b.v instanceof Integer idx
+            if (in.getOpcode() == Opcodes.AASTORE && a.known() && a.v instanceof Object[] arr && own.contains(arr) && b.known() && b.v instanceof Integer idx
                     && idx >= 0 && idx < arr.length)
                 arr[idx] = c.known() && (c.v instanceof Integer || c.v instanceof Long || c.v instanceof String) ? c.v : Emulator.UNKNOWN;
             return null;
@@ -1152,7 +1283,12 @@ final class StringDecrypt {
         return v;
     }
 
-    private static Object arith(int op, Object a, Object b) {
+    /** What FCMP/DCMP leave on the stack: -0.0 equals 0.0, NaN gives the value the instruction names. */
+    static int compare(double a, double b, boolean nanIsGreater) {
+        return a > b ? 1 : a == b ? 0 : a < b ? -1 : nanIsGreater ? 1 : -1;
+    }
+
+    static Object arith(int op, Object a, Object b) {
         switch (op) {
             case Opcodes.IADD: return (Integer) a + (Integer) b;
             case Opcodes.ISUB: return (Integer) a - (Integer) b;
@@ -1223,6 +1359,7 @@ final class StringDecrypt {
             if (in instanceof MethodInsnNode ms && isString && !Type.getReturnType(ms.desc).getDescriptor().equals("Ljava/lang/String;")) continue;
             if (!(isString || v instanceof Integer || v instanceof Long || v instanceof Float || v instanceof Double)) continue;
             if (isString && !encodable((String) v)) continue;
+            if (!isString && in instanceof MethodInsnNode && !feedsMaths(in)) continue;
             // the folded instruction's operands
             int inputs = inputCount(in);
             if (inputs < 0) continue;
@@ -1291,6 +1428,68 @@ final class StringDecrypt {
         }
         if (changed) cleanPops(m);
         return changed;
+    }
+
+    // ------------------------------------------------------------------ strings decrypted on first use
+
+    /**
+     * {@code (pool[3] != null ? pool[3] : (pool[3] = "text"))}, the shape a decrypt-once cache has after its call was
+     * replaced by the text. The slot is empty or holds that text, so the whole expression is the text.
+     */
+    private static void openLazyPools(Ctx ctx, ClassNode cn) {
+        record Site(MethodNode m, List<AbstractInsnNode> code, LdcInsnNode text) {}
+        for (FieldNode f : cn.fields) {
+            if (!f.desc.equals("[Ljava/lang/String;") || (f.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) != (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) continue;
+            Map<Integer, List<Site>> sites = new HashMap<>();
+            Map<Integer, String> texts = new HashMap<>();
+            Set<Integer> open = new HashSet<>(); // slots something else may fill
+            boolean known = true;
+            for (MethodNode m : cn.methods) {
+                Set<AbstractInsnNode> done = Collections.newSetFromMap(new IdentityHashMap<>());
+                for (AbstractInsnNode in : m.instructions) {
+                    if (!poolRef(in, cn, f) || in.getOpcode() == Opcodes.PUTSTATIC && m.name.equals("<clinit>") || done.contains(in)) continue;
+                    AbstractInsnNode at = next(in);
+                    Integer k = at == null ? null : FlowClean.intConst(at);
+                    List<AbstractInsnNode> code = k == null ? null : cacheSite(in, cn, f, k);
+                    if (code == null) {
+                        if (k == null) known = false; else open.add(k);
+                        continue;
+                    }
+                    done.addAll(code);
+                    LdcInsnNode text = (LdcInsnNode) code.get(6);
+                    String before = texts.putIfAbsent(k, (String) text.cst);
+                    if (before != null && !before.equals(text.cst)) open.add(k);
+                    sites.computeIfAbsent(k, x -> new ArrayList<>()).add(new Site(m, code, text));
+                }
+            }
+            if (!known || sites.isEmpty() || !(ctx.emu.staticValue(cn.name, f.name) instanceof Object[] start)) continue;
+            for (Map.Entry<Integer, List<Site>> e : sites.entrySet()) {
+                int k = e.getKey();
+                if (open.contains(k) || k < 0 || k >= start.length || start[k] != null && !start[k].equals(texts.get(k))) continue;
+                for (Site s : e.getValue()) for (AbstractInsnNode in : s.code) if (in != s.text) s.m.instructions.remove(in);
+            }
+        }
+    }
+
+    private static boolean poolRef(AbstractInsnNode in, ClassNode cn, FieldNode f) {
+        return in instanceof FieldInsnNode g && g.owner.equals(cn.name) && g.name.equals(f.name) && g.desc.equals(f.desc);
+    }
+
+    /** getstatic, k, aaload, dup, ifnonnull L, pop, ldc, dup, getstatic, swap, k, swap, aastore, L: */
+    private static List<AbstractInsnNode> cacheSite(AbstractInsnNode first, ClassNode cn, FieldNode f, int k) {
+        int[] shape = {Opcodes.GETSTATIC, -1, Opcodes.AALOAD, Opcodes.DUP, Opcodes.IFNONNULL, Opcodes.POP, Opcodes.LDC, Opcodes.DUP, Opcodes.GETSTATIC,
+                Opcodes.SWAP, -1, Opcodes.SWAP, Opcodes.AASTORE};
+        List<AbstractInsnNode> code = new ArrayList<>();
+        AbstractInsnNode in = first;
+        for (int s : shape) {
+            if (in == null || (s == -1 ? !Integer.valueOf(k).equals(FlowClean.intConst(in)) : in.getOpcode() != s)) return null;
+            code.add(in);
+            in = next(in);
+        }
+        if (!(((LdcInsnNode) code.get(6)).cst instanceof String) || !poolRef(code.get(8), cn, f)) return null;
+        for (AbstractInsnNode p = code.get(12).getNext(); p != null && p.getOpcode() < 0; p = p.getNext())
+            if (p == ((JumpInsnNode) code.get(4)).label) return code;
+        return null;
     }
 
     // ------------------------------------------------------------------ strings assembled byte by byte
@@ -1439,7 +1638,7 @@ final class StringDecrypt {
             if (in instanceof IincInsnNode ii) loaded.add(ii.var);
         }
         for (AbstractInsnNode in : m.instructions.toArray())
-            if (in instanceof VarInsnNode v && v.getOpcode() >= Opcodes.ISTORE && v.getOpcode() <= Opcodes.ASTORE && !loaded.contains(v.var))
+            if (in instanceof VarInsnNode v && v.getOpcode() >= Opcodes.ISTORE && v.getOpcode() <= Opcodes.ASTORE && !loaded.contains(v.var) && !FlowClean.catches(m, in))
                 m.instructions.set(in, new InsnNode(v.getOpcode() == Opcodes.LSTORE || v.getOpcode() == Opcodes.DSTORE ? Opcodes.POP2 : Opcodes.POP));
         boolean again = true;
         int guard = 0;
@@ -1602,7 +1801,7 @@ final class StringDecrypt {
         return operandSizes(op);
     }
 
-    private static int resultSizeOf(int op) {
+    static int resultSizeOf(int op) {
         return op == Opcodes.LCMP || op == Opcodes.FCMPL || op == Opcodes.FCMPG || op == Opcodes.DCMPL || op == Opcodes.DCMPG ? 1 : resultSize(op);
     }
 
@@ -1620,7 +1819,7 @@ final class StringDecrypt {
         return null;
     }
 
-    private static int[] operandSizes(int op) {
+    static int[] operandSizes(int op) {
         return switch (op) {
             case Opcodes.IADD, Opcodes.ISUB, Opcodes.IMUL, Opcodes.IAND, Opcodes.IOR, Opcodes.IXOR, Opcodes.ISHL, Opcodes.ISHR,
                  Opcodes.IUSHR, Opcodes.FADD, Opcodes.FSUB, Opcodes.FMUL, Opcodes.FDIV, Opcodes.FREM -> new int[]{1, 1};
