@@ -2,7 +2,7 @@
 // Arama: Ctrl+F açık dosyada, Ctrl+Shift+F projenin bütün metin dosyalarında.
 // app.js'ten önce yüklenir; buradaki işlevler app.js'in $, B, openFile gibi ortak adlarını çağrı anında kullanır.
 
-const S = { content: false, seq: 0, hits: [], at: -1, re: null, query: '' };
+const S = { kind: 'file', regex: false, matchCase: false, seq: 0, hits: [], at: -1, re: null, query: '' };
 const FIND_LIMIT = 20000;
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -15,7 +15,10 @@ function bindSearch() {
   $('#findNext').addEventListener('click', () => stepFind(1));
   $('#findClose').addEventListener('click', closeFind);
   $('#btnFind').addEventListener('click', openFind);
-  $('#btnContent').addEventListener('click', () => { setSearchMode(!S.content); $('#treeSearch').focus(); runSearch(); });
+  $('#searchKind').addEventListener('change', () => { setSearchKind($('#searchKind').value); $('#treeSearch').focus(); runSearch(); });
+  for (const [id, key] of [['btnRegex', 'regex'], ['btnCase', 'matchCase']]) {
+    $('#' + id).addEventListener('click', () => { S[key] = !S[key]; $('#' + id).setAttribute('aria-pressed', String(S[key])); $('#treeSearch').focus(); runSearch(); });
+  }
 }
 
 // ------------------------------------------------------------------ açık dosyada arama
@@ -120,23 +123,26 @@ function textRange(el, col, len) {
   return null;
 }
 
-// ------------------------------------------------------------------ bütün dosyalarda arama
+// ------------------------------------------------------------------ projede arama: dosya, metin, sınıf, metot, alan, metin sabiti
 
-function setSearchMode(content) {
-  S.content = content;
+const SEARCH_HINT = { file: 'Dosya adı', text: 'Kaynakların içinde ara', class: 'Sınıf adı', method: 'Metot adı', field: 'Alan adı', string: 'Tırnak içindeki metin' };
+
+function setSearchKind(kind) {
+  S.kind = kind;
   S.seq++;
-  $('#btnContent').setAttribute('aria-pressed', String(content));
-  const input = $('#treeSearch');
-  input.placeholder = content ? 'Kaynakların içinde ara' : 'Dosya ara (Ctrl+P)';
-  input.setAttribute('aria-label', content ? 'Kaynakların içinde ara' : 'Dosya ara');
+  $('#searchKind').value = kind;
+  $('#treeSearch').placeholder = SEARCH_HINT[kind];
+  $('#treeSearch').setAttribute('aria-label', SEARCH_HINT[kind]);
+  for (const id of ['btnRegex', 'btnCase']) $('#' + id).disabled = kind === 'file';
 }
 
 function focusFileSearch(content) {
   if (!B.root) { go('browser'); return; }
   const picked = content ? String(window.getSelection()).trim() : '';
   if (currentView() !== 'browser') go('browser');
-  const changed = S.content !== content;
-  if (changed) setSearchMode(content);
+  const kind = content ? (S.kind === 'file' ? 'text' : S.kind) : 'file';
+  const changed = S.kind !== kind;
+  if (changed) setSearchKind(kind);
   const input = $('#treeSearch');
   if (picked && picked.length < 200 && !picked.includes('\n')) input.value = picked;
   input.focus();
@@ -144,27 +150,48 @@ function focusFileSearch(content) {
   if (changed || picked) runSearch();
 }
 
-async function runContentSearch(q) {
-  const tree = $('#tree');
+async function runSearch() {
+  if (!B.root) return;
+  const q = $('#treeSearch').value.trim();
   const seq = ++S.seq;
-  if (q.length < 2) { tree.innerHTML = '<div class="tree-msg">En az 2 harf yaz.</div>'; return; }
-  tree.innerHTML = '<div class="tree-msg row"><div class="spinner"></div>Aranıyor…</div>';
-  const res = await jg.search(B.root, q);
+  $('#searchNote').textContent = '';
+  if (!q) { showTree(); return; }
+  if (S.kind === 'file') { showHits(fileHits(q)); return; }
+  if (q.length < 2) { $('#searchNote').textContent = 'En az 2 harf yaz.'; return; }
+  $('#searchNote').textContent = 'Aranıyor…';
+  const res = await jg.search(B.root, { query: q, kind: S.kind, regex: S.regex, matchCase: S.matchCase });
   if (seq !== S.seq || res.stale) return;
-  if (!res.results.length) { tree.innerHTML = `<div class="tree-msg">“${esc(q)}” ${fmtNum(res.files)} dosyada bulunamadı.</div>`; return; }
-  const re = new RegExp(escapeRe(q), 'gi');
-  const mark = (s) => {
-    let html = '';
-    let from = 0;
-    for (const m of s.matchAll(re)) { html += esc(s.slice(from, m.index)) + '<mark>' + esc(m[0]) + '</mark>'; from = m.index + m[0].length; }
-    return html + esc(s.slice(from));
-  };
-  tree.innerHTML = `<div class="tree-msg">${res.truncated ? `İlk ${fmtNum(res.results.length)} eşleşme gösteriliyor, aramayı daralt` : `${fmtNum(res.results.length)} eşleşme`}</div>`
-    + res.results.map((r, i) => `<div class="res-item" data-i="${i}" title="${esc(r.file)}"><b class="code-line">${mark(r.text)}</b><span>${esc(r.file.slice(r.file.lastIndexOf('/') + 1))}:${r.line}</span></div>`).join('');
-  tree.onclick = (e) => {
-    const el = e.target.closest('.res-item[data-i]');
-    if (!el) return;
-    const r = res.results[el.dataset.i];
-    openFile(B.root + sep(B.root) + r.file.split('/').join(sep(B.root)), r.line);
-  };
+  if (res.error) { $('#searchNote').textContent = res.error; showHits([]); return; }
+  if (res.noIndex) { $('#searchNote').textContent = NO_INDEX; showHits([]); return; }
+  $('#searchNote').textContent = res.results.length
+    ? (res.truncated ? `İlk ${fmtNum(res.results.length)} sonuç; aramayı daralt` : `${fmtNum(res.results.length)} sonuç`)
+    : `“${q}” bulunamadı`;
+  const mark = (s, at, len) => esc(s.slice(0, at)) + '<mark>' + esc(s.slice(at, at + len)) + '</mark>' + esc(s.slice(at + len));
+  showHits(res.results.map((r) => (r.kind === 'text' || r.kind === 'string'
+    ? { html: `<b class="code-line">${mark(r.text, r.at, r.len)}</b><span>${esc(r.file.slice(r.file.lastIndexOf('/') + 1))}:${r.line}</span>`, title: r.file, open: () => openFile(absOf(r.file), r.line) }
+    : { html: `<b>${esc(r.label)}</b><span>${esc(r.cls.replace(/\//g, '.'))}</span>`, title: r.file, open: async () => { const l = await jg.locate(B.root, r); if (l && !l.error) openFile(absOf(l.file), l.line); } })));
+}
+
+function fileHits(q) {
+  const lq = q.toLowerCase();
+  const scored = [];
+  for (const f of B.files || []) {
+    const name = f.slice(f.lastIndexOf('/') + 1).toLowerCase();
+    const score = name.startsWith(lq) ? 3 : name.includes(lq) ? 2 : f.toLowerCase().includes(lq) ? 1 : 0;
+    if (score) scored.push([score, f]);
+  }
+  scored.sort((a, b) => b[0] - a[0] || a[1].length - b[1].length);
+  $('#searchNote').textContent = scored.length ? `${fmtNum(scored.length)} dosya` : 'Sonuç yok';
+  const hl = (s) => { const i = s.toLowerCase().indexOf(lq); return i < 0 ? esc(s) : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + q.length)) + '</mark>' + esc(s.slice(i + q.length)); };
+  return scored.map(([, f]) => ({ get html() { return `<b>${hl(f.slice(f.lastIndexOf('/') + 1))}</b><span>${esc(f)}</span>`; }, title: f, open: () => openFile(absOf(f)) }));
+}
+
+function showHits(hits) {
+  B.list = virtualList($('#tree'), {
+    rowH: 44, count: () => hits.length,
+    row: (i) => `<div class="res-item" title="${esc(hits[i].title)}">${hits[i].html}</div>`,
+    open: (i) => hits[i].open(),
+  });
+  B.list.hits = hits;
+  B.list.openHit = (i) => { B.list.setActive(i); hits[i].open(); };
 }

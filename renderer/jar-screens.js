@@ -8,10 +8,10 @@
 function bindInventory() {
   resetInventoryEmpty();
   $('#invSearch').addEventListener('input', renderInventoryTable);
-  $('#invTableWrap').addEventListener('click', (e) => {
-    const row = e.target.closest('.inv-row');
-    if (row) openBytecode(row.dataset.cls);
-  });
+  $('#diffClose').addEventListener('click', closeDiffClass);
+  $('#diffPrev').addEventListener('click', () => stepDiff(-1));
+  $('#diffNext').addEventListener('click', () => stepDiff(1));
+  $('#diffOverlay').addEventListener('click', (e) => { if (e.target.id === 'diffOverlay') closeDiffClass(); });
   $('#bcClose').addEventListener('click', closeBytecode);
   $('#bcOverlay').addEventListener('click', (e) => { if (e.target.id === 'bcOverlay') closeBytecode(); });
 }
@@ -254,8 +254,9 @@ function renderInventorySummary() {
   if (d.unresolvedSupertypes.length) chips.push(`<span class="badge warn">${fmtNum(d.unresolvedSupertypes.length)} çözülemeyen üst tip</span>`);
   if (!d.duplicateClasses.length && !d.unresolvedSupertypes.length && !d.brokenClasses) chips.push(`<span class="badge ok">${icon('check')}çakışma bulunamadı</span>`);
   $('#invSummary').innerHTML = `<b>${esc(basename(d.file))}</b>` + chips.join('')
-    + `<span class="grow"></span><button class="btn ghost" id="invPickAnother">${icon('folder')}Başka JAR</button>`;
+    + `<span class="grow"></span><button class="btn" id="invDiff">${icon('merge')}Başka sürümle karşılaştır</button><button class="btn ghost" id="invPickAnother">${icon('folder')}Başka JAR</button>`;
   $('#invPickAnother').addEventListener('click', pickInventoryJar);
+  $('#invDiff').addEventListener('click', compareInventory);
 }
 
 function invPackageCounts() {
@@ -271,6 +272,7 @@ function renderInventoryPackages() {
   const d = state.inventory;
   const f = state.invFilter || {};
   const specials = [];
+  if (d.diff) specials.push(`<div class="node ${f.special === 'diff' ? 'sel' : ''}" data-special="diff">${icon('merge', 'ic')}<span class="nm">Fark: ${esc(basename(d.diff.other))}</span><span class="pk">${fmtNum(d.diff.rows.length)}</span></div>`);
   specials.push(`<div class="node" data-special="manifest">${icon('report', 'ic')}<span class="nm">Manifest</span></div>`);
   specials.push(`<div class="node" data-special="resources">${icon('zip', 'ic')}<span class="nm">Kaynaklar</span><span class="pk">${fmtNum(d.totalResources)}</span></div>`);
   if (d.duplicateClasses.length) specials.push(`<div class="node" data-special="duplicates">${icon('alert', 'ic')}<span class="nm">Çakışan sınıflar</span><span class="pk">${fmtNum(d.duplicateClasses.length)}</span></div>`);
@@ -296,6 +298,7 @@ function renderInventoryTable() {
   const f = state.invFilter || { pkg: null, special: null };
   const q = ($('#invSearch').value || '').trim().toLowerCase();
 
+  if (f.special === 'diff' && d.diff) { renderDiffTable(q); return; }
   if (f.special === 'manifest') {
     $('#invCrumbs').innerHTML = `<span>Manifest</span>`;
     const entries = Object.entries(d.manifest || {});
@@ -310,9 +313,7 @@ function renderInventoryTable() {
     let res = d.resources.slice().sort((a, b) => b.size - a.size);
     if (q) res = res.filter((r) => r.path.toLowerCase().includes(q));
     $('#invCount').textContent = fmtNum(res.length) + ' dosya';
-    $('#invTableWrap').innerHTML = `<table class="inv-table"><thead><tr><th>Yol</th><th class="num">Boyut</th></tr></thead><tbody>${
-      res.map((r) => `<tr><td class="nm mono">${esc(r.path)}</td><td class="num">${fmtSize(r.size)}</td></tr>`).join('')
-    }</tbody></table>`;
+    invGrid('two', '<span>Yol</span><span class="num">Boyut</span>', res, (r) => `<span class="mono">${esc(r.path)}</span><span class="num">${fmtSize(r.size)}</span>`, null, 'Eşleşen kaynak dosya yok.');
     return;
   }
   if (f.special === 'duplicates') {
@@ -338,14 +339,138 @@ function renderInventoryTable() {
   classes = classes.slice().sort((a, b) => a.name.localeCompare(b.name));
   $('#invCrumbs').innerHTML = f.pkg ? `<span>${esc(f.pkg)}</span>` : `<span class="muted">Tüm sınıflar</span>`;
   $('#invCount').textContent = fmtNum(classes.length) + ' sınıf';
-  const MAX = 2000;
-  const shown = classes.slice(0, MAX);
-  $('#invTableWrap').innerHTML = `<table class="inv-table"><thead><tr>
-      <th>Sınıf</th><th>Erişim</th><th>Üst sınıf</th><th class="num">Metot</th><th class="num">Alan</th><th class="num">Boyut</th>
-    </tr></thead><tbody>${shown.map((c) => `<tr class="inv-row" data-cls="${esc(c.name)}" title="Bytecode için tıkla">
-      <td class="nm mono" title="${esc(c.name.replace(/\//g, '.'))}">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</td>
-      <td class="muted">${esc(c.access)}</td>
-      <td class="muted mono">${c.superName ? esc(c.superName.replace(/\//g, '.')) : ''}</td>
-      <td class="num">${c.methods}</td><td class="num">${c.fields}</td><td class="num">${fmtSize(c.size)}</td>
-    </tr>`).join('')}</tbody></table>${classes.length > MAX ? `<div class="inv-section muted">+ ${fmtNum(classes.length - MAX)} sınıf daha — arama veya paket seçimiyle daraltın</div>` : ''}`;
+  invGrid('', '<span>Sınıf</span><span class="wide">Erişim</span><span class="wide">Üst sınıf</span><span class="num">Metot</span><span class="num wide">Alan</span><span class="num">Boyut</span>', classes, (c) => `
+      <span class="mono" title="${esc(c.name.replace(/\//g, '.'))}">${esc(c.simpleName)}${c.fromArchive ? ` <span class="muted">(${esc(basename(c.fromArchive))})</span>` : ''}</span>
+      <span class="muted wide">${esc(c.access)}</span><span class="muted mono wide">${c.superName ? esc(c.superName.replace(/\//g, '.')) : ''}</span>
+      <span class="num">${c.methods}</span><span class="num wide">${c.fields}</span><span class="num">${fmtSize(c.size)}</span>`, (c) => openBytecode(c.name), 'Eşleşen sınıf yok.');
+}
+
+/** Başlıklı sanal tablo; satır sayısı sınırı yoktur. */
+function invGrid(kind, head, items, row, open, empty) {
+  const wrap = $('#invTableWrap');
+  if (!items.length) { wrap.innerHTML = `<div class="inv-section muted">${empty}</div>`; return; }
+  wrap.innerHTML = `<div class="inv-grid"><div class="inv-cols head ${kind}">${head}</div><div class="vl"></div></div>`;
+  virtualList($('.vl', wrap), { rowH: 32, count: () => items.length, row: (i) => `<div class="inv-cols ${kind}">${row(items[i])}</div>`, open: (i) => open && open(items[i]) });
+}
+
+// ======================================================================== iki JAR sürümünün farkı
+
+const DIFF_KIND = { changed: ['warn', 'Değişti'], added: ['ok', 'Eklendi'], removed: ['err', 'Silindi'] };
+
+async function compareInventory() {
+  const paths = await jg.pickJars();
+  if (!paths.length) return;
+  const inv = state.inventory;
+  if (paths[0] === inv.file) { toast('Aynı dosyayı seçtin, karşılaştırmak için öbür sürümü seç', 'info'); return; }
+  setBusy($('#invDiff'), true);
+  const { result, error } = await jg.diff(inv.file, paths[0]);
+  if (state.inventory !== inv) return;
+  setBusy($('#invDiff'), false);
+  if (error) { toastError(error); return; }
+  const parts = (c) => [
+    ['+ metot', c.methodsAdded], ['− metot', c.methodsRemoved], ['değişen metot', c.methodsChanged],
+    ['+ alan', c.fieldsAdded], ['− alan', c.fieldsRemoved], ['değişen alan', c.fieldsChanged],
+  ].filter(([, l]) => l.length).map(([n, l]) => `${n}: ${l.slice(0, 4).map((x) => x.replace(/\(.*/, '').replace(/ : .*/, '')).join(', ')}${l.length > 4 ? ` ve ${l.length - 4} tane daha` : ''}`)
+    .concat(c.header ? ['sınıf başlığı'] : []).join(' · ');
+  const cls = (list, kind) => list.map((n) => ({ kind, name: n, cls: true, note: '' }));
+  const res = (list, kind) => list.map((n) => ({ kind, name: n, cls: false, note: 'kaynak dosya' }));
+  inv.diff = {
+    other: paths[0], same: result.same, debugOnly: result.debugOnly, unreadable: result.unreadable.length,
+    rows: [...result.changed.map((c) => ({ kind: 'changed', name: c.name, cls: true, note: parts(c) })), ...cls(result.added, 'added'), ...cls(result.removed, 'removed'),
+      ...res(result.resChanged, 'changed'), ...res(result.resAdded, 'added'), ...res(result.resRemoved, 'removed')],
+  };
+  state.invFilter = { pkg: null, special: 'diff' };
+  $('#invSearch').value = '';
+  renderInventoryPackages();
+  renderInventoryTable();
+}
+
+function renderDiffTable(q) {
+  const { diff } = state.inventory;
+  const rows = q ? diff.rows.filter((r) => r.name.toLowerCase().includes(q)) : diff.rows;
+  const n = (k) => rows.filter((r) => r.kind === k).length;
+  $('#invCrumbs').innerHTML = `<span>${esc(basename(state.inventory.file))} → ${esc(basename(diff.other))}</span>`;
+  $('#invCount').textContent = `${fmtNum(n('changed'))} değişti · ${fmtNum(n('added'))} eklendi · ${fmtNum(n('removed'))} silindi`;
+  invGrid('diff', `<span>Durum</span><span>Ad</span><span>${fmtNum(diff.same + diff.debugOnly)} sınıf aynı${diff.debugOnly ? ` (${fmtNum(diff.debugOnly)} tanesinde yalnız hata ayıklama bilgisi farklı)` : ''}${diff.unreadable ? ` · ${fmtNum(diff.unreadable)} okunamadı` : ''}</span>`, rows,
+    (r) => `<span><span class="badge ${DIFF_KIND[r.kind][0]}">${DIFF_KIND[r.kind][1]}</span></span><span class="mono" title="${esc(r.name)}">${esc(r.cls ? r.name.replace(/\//g, '.') : r.name)}</span><span class="muted" title="${esc(r.note)}">${esc(r.note)}</span>`,
+    (r) => { if (r.cls && r.kind === 'changed') openDiffClass(r.name); else if (r.cls && r.kind === 'removed') openBytecode(r.name); }, diff.rows.length ? 'Eşleşen fark yok.' : 'İki JAR arasında fark yok.');
+}
+
+let diffReturn = null;
+let diffHunks = null; // {view, starts: satır numaraları, i}
+
+function stepDiff(d) {
+  if (!diffHunks) return;
+  diffHunks.i = Math.min(diffHunks.starts.length - 1, Math.max(0, diffHunks.i + d));
+  $('#diffPrev').disabled = diffHunks.i <= 0;
+  $('#diffNext').disabled = diffHunks.i >= diffHunks.starts.length - 1;
+  diffHunks.view.goTo(diffHunks.starts[diffHunks.i]);
+}
+
+async function openDiffClass(name) {
+  const inv = state.inventory;
+  diffReturn = document.activeElement;
+  $('#diffOverlay').classList.add('show');
+  $('#diffClose').focus();
+  $('#diffTitle').textContent = name.replace(/\//g, '.');
+  $('#diffMeta').textContent = '';
+  diffHunks = null;
+  $('#diffPrev').disabled = $('#diffNext').disabled = true;
+  const host = $('#diffCode');
+  host.onscroll = null;
+  host.innerHTML = '<div class="code-placeholder"><div class="spinner"></div><span>İki sürüm de CFR ile çözülüyor…</span></div>';
+  const top = name.split('$')[0] || name;
+  const { result, error } = await jg.diffClass(inv.file, inv.diff.other, top);
+  if (!$('#diffOverlay').classList.contains('show') || $('#diffTitle').textContent !== name.replace(/\//g, '.')) return;
+  if (error) { host.innerHTML = `<div class="code-placeholder">${icon('alert')}<span>${esc(error)}</span></div>`; return; }
+  const rows = diffLines(result.before.replace(/\r/g, '').split('\n'), result.after.replace(/\r/g, '').split('\n'));
+  const changed = rows.filter((r) => r[0] !== ' ').length;
+  $('#diffMeta').textContent = changed ? `${fmtNum(changed)} satır farklı (CFR çıktısı)` : 'Kaynağa yansıyan fark yok; değişiklik yalnız bytecode düzeyinde';
+  const view = codeView(host, rows.map((r) => esc(r[0] + ' ' + r[1])), Math.min(2000, rows.reduce((m, r) => Math.max(m, r[1].length + 2), 0)), { at: () => (diffHunks ? diffHunks.starts[diffHunks.i] : 0), cls: (i) => ({ '+': 'add', '-': 'del' }[rows[i][0]] || '') });
+  const starts = rows.flatMap((r, i) => (r[0] !== ' ' && (!i || rows[i - 1][0] === ' ') ? [i + 1] : []));
+  if (starts.length) { diffHunks = { view, starts, i: 0 }; stepDiff(0); }
+}
+function closeDiffClass() {
+  $('#diffOverlay').classList.remove('show');
+  if (diffReturn?.isConnected) diffReturn.focus();
+}
+
+/** Satır farkı (Myers). Dönen: [' ' | '+' | '-', satır]. */
+function diffLines(a, b) {
+  let s = 0;
+  while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let e = 0;
+  while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+  const x = a.slice(s, a.length - e);
+  const y = b.slice(s, b.length - e);
+  const mid = [];
+  const max = x.length + y.length;
+  const trace = [];
+  let v = new Map([[1, 0]]);
+  let done = false;
+  for (let d = 0; d <= Math.min(max, 1200) && !done; d++) {
+    trace.push(new Map(v));
+    for (let k = -d; k <= d; k += 2) {
+      let i = k === -d || (k !== d && (v.get(k - 1) ?? -1) < (v.get(k + 1) ?? -1)) ? v.get(k + 1) : v.get(k - 1) + 1;
+      while (i < x.length && i - k < y.length && x[i] === y[i - k]) i++;
+      v.set(k, i);
+      if (i >= x.length && i - k >= y.length) { done = true; break; }
+    }
+  }
+  if (!done) mid.push(...x.map((l) => ['-', l]), ...y.map((l) => ['+', l])); // bütünüyle farklı
+  else {
+    let i = x.length;
+    let j = y.length;
+    for (let d = trace.length - 1; d >= 0; d--) {
+      const pv = trace[d];
+      const k = i - j;
+      const pk = k === -d || (k !== d && (pv.get(k - 1) ?? -1) < (pv.get(k + 1) ?? -1)) ? k + 1 : k - 1;
+      const pi = d ? pv.get(pk) : 0;
+      const pj = d ? pi - pk : 0;
+      while (i > pi && j > pj && i > 0 && j > 0 && x[i - 1] === y[j - 1]) { mid.push([' ', x[--i]]); j--; }
+      if (d) { if (i > pi) mid.push(['-', x[--i]]); else if (j > pj) mid.push(['+', y[--j]]); }
+    }
+    mid.reverse();
+  }
+  return [...a.slice(0, s).map((l) => [' ', l]), ...mid, ...a.slice(a.length - e).map((l) => [' ', l])];
 }

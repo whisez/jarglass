@@ -61,6 +61,41 @@ public final class Main {
                     BytecodeInspector.Report r = BytecodeInspector.inspect(bytes);
                     Out.emitObject("bytecode", r);
                 }
+                case "source-bytecode" -> {
+                    // source-bytecode <output root> <unit> <class>...
+                    Path jar = OutputIndex.jar(Paths.get(args[1]).toAbsolutePath(), Integer.parseInt(args[2]));
+                    try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar.toFile())) {
+                        List<BytecodeInspector.Report> reports = new ArrayList<>();
+                        for (int i = 3; i < args.length; i++) {
+                            java.util.zip.ZipEntry e = zf.getEntry(args[i] + ".class");
+                            if (e == null) throw new IllegalArgumentException("Sınıf bulunamadı: " + args[i]);
+                            BytecodeInspector.Report r = BytecodeInspector.inspect(zf.getInputStream(e).readAllBytes());
+                            r.fullListing = null; // the methods carry the same text
+                            reports.add(r);
+                        }
+                        Out.emit("bytecode", new LinkedHashMap<>(Map.of("classes", reports)));
+                    }
+                }
+                case "source-engine" -> {
+                    // source-engine <output root> <unit> <top-level class> <engine>
+                    long t0 = System.currentTimeMillis();
+                    String src = OutputIndex.decompileWith(OutputIndex.jar(Paths.get(args[1]).toAbsolutePath(), Integer.parseInt(args[2])), args[3], args[4]);
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("source", src);
+                    m.put("ms", System.currentTimeMillis() - t0);
+                    Out.emit("source", m);
+                }
+                case "usages" -> // usages <output root> <owner> <class|method|field> <name> [desc]
+                    Out.emit("usages", OutputIndex.usages(Paths.get(args[1]).toAbsolutePath(), args[2], args[3], args.length > 4 ? args[4] : "", args.length > 5 ? args[5] : ""));
+                case "diff" -> Out.emitObject("diff", JarDiff.compare(JarContents.read(Paths.get(args[1])).entries, JarContents.read(Paths.get(args[2])).entries));
+                case "diff-class" -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    for (int i = 1; i <= 2; i++) {
+                        String top = args[3];
+                        m.put(i == 1 ? "before" : "after", OutputIndex.decompileWith(Paths.get(args[i]).toAbsolutePath(), top, "cfr"));
+                    }
+                    Out.emit("diff-class", m);
+                }
                 case "benchmark" -> {
                     BenchmarkLab.Report r = BenchmarkLab.run();
                     Out.emitObject("benchmark", r);

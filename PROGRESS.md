@@ -7,8 +7,10 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 | Faz | Durum |
 |---|---|
 | 0 Keşif | bitti |
-| 1 Arayüz | bitti, kullanıcı onayı bekleniyor |
-| 2-10 | başlamadı |
+| 1 Arayüz | bitti |
+| Ara iş: jar kodu çalıştırılmıyor | bitti |
+| 2 Çalışma ekranı | bitti, kullanıcı onayı bekleniyor |
+| 3-10 | başlamadı |
 
 ## Faz 0 — bulgular
 
@@ -41,7 +43,7 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 
 Önce ölçümü (gson 2.13.2, 203 sınıf): 22,0 sn, 13 metot onarıldı, 5 sınıf kısmi. Motor testleri: 38/38 geçti.
 
-**Uyarı:** 1. madde "jar kodunu asla çalıştırma" kuralına aykırı. Düzeltilene kadar güvenilmeyen jar'da "Deobfuscation" kapalı tutulmalı; "Deobf + Güvenlik Tara" da aynı kodu kullanır. Faz 6 yerine Faz 2'den önce ele alınması önerilir.
+**1. madde kapandı** (aşağıda "Ara iş").
 
 ## Faz 1 — biten
 
@@ -60,13 +62,38 @@ Yeni oturum buradan devam eder. Dal: `gelistirme` (push yapılmadı). Ekran gör
 ### Araç
 `npx electron scripts/ui-check/run.cjs scripts/ui-check/etiketler.cjs <çıktı>` (`JARGLASS_TEST_JAR`) ve `kisayollar.cjs` (`JARGLASS_TEST_SRC` = gson çıktı klasörü).
 
-## Bilinen hatalar (Faz 1'de görüldü, sonraki fazlara)
-- 1. madde (jar kodunun çalıştırılması) duruyor. Faz 2'den önce yapılması önerilir.
-- İptal edilen iş yarım `-src` klasörü bırakıyor, sonraki çıktı `-src-2` oluyor (Faz 2).
-- Kesik/bozuk JAR'dan kurtarılan sınıflar gösteriliyor ama "dosya eksik" uyarısı yok (Faz 4).
-- "Kalan süre" tahmini tutarsız, %65'te "~0 sn" diyebiliyor (Faz 2).
-- Güvenlik raporu, çözülecek bir şey yokken "%100" yazıyor (Faz 6).
-- Aynı JAR'ın çıktısı koşular arasında küçük fark gösteriyor (onarılan 10/12, zip boyutu) (Faz 3).
-- Kurulum paketi bu fazda üretilip denenmedi; müzik oynatıcısı gerçek şarkıyla denenmedi.
+## Ara iş — jar kodu artık çalıştırılmıyor
 
-Sıradaki adım: onay sonrası önce 1. madde, sonra Faz 2.
+- Deobf'taki bütün `defineClass`/`invoke` yolları kaldırıldı. Şifre çözme `Sandbox` → `Emulator` yorumlayıcısında yapılır; dosya, ağ, yansıma yok; toplam adım ve bellek sınırı var.
+- Kanıt: `StaticOnlyTest` eski motorda 3 testte kaldı (jar kodu System property yazabiliyordu), yeni motorda geçiyor. gson ve JarGlass ile korunmuş gson çıktısı eski motorla satır satır aynı (`diff -rq`: 0 fark).
+- Javac'ın erişim kurucuları (`Outer(args, Outer$1)`) yanlışlıkla görünür yapılıyordu; `<unrepresentable>` hatasının kök nedeni buydu. gson: onarılan 13 metot → 0, kısmi 5 sınıf → 0.
+- Süre (gson, tek başına, dönüşümlü 3'er koşu): eski 6,6–6,9 sn, yeni 3,2–3,3 sn.
+
+## Faz 2 — biten
+
+- **İlerleme:** yazılan/kalan dosya sayısı, geçen süre. Kalan süre yalnız yazma hızından, yeterli örnek varken gösterilir.
+- **İptal ve kapatma:** yarım çıktı ve geçici klasör silinir. Motor çökerse yazılabilen kaynaklar silinmez, "Yazılabilen kaynakları aç" çıkar.
+- **Gezgin** (`renderer/explorer.js`): sanal ağaç, sekmeler (tek tık önizleme, çift tık kalıcı), geri/ileri, tanıma git (F12, Ctrl+tık), kullanımlar (Shift+F12), sağ tık menüsü, dosya/paket dışa aktarma.
+- **Yan yana** (Ctrl+B): bytecode ya da Vineflower 1.10 / CFR / Procyon / JD-Core çıktısı; tıklanan metoda kayar.
+- **Arama:** dosya, kaynak metni, sınıf, metot, alan, metin sabiti; regex ve harf duyarlılığı. Ayrı iş parçacığında, 20 sn sınırlı.
+- **JAR Analizi:** 2.000 sınıf sınırı kalktı; iki sürüm karşılaştırması ve sınıf bazında satır farkı.
+- **Son projeler** ana ekranda.
+- **Güvenlik:** IPC yalnız kendi penceremizden ve doğrulanmış değerlerle; `shell:open/show` yalnız çıktı klasörlerinde.
+- Çıktı klasöründe gizli `.jarglass` ve `.jarglass.d/` (tanım/kullanım dizini) oluşur; zip'e girmez. Bu dizini olmayan eski çıktılar açılır ama tanım/kullanım/bytecode için yeniden çıkarmak gerekir.
+- Yukarıdaki tablodan kapananlar: 1, 9, 11, 12, 15.
+
+### Doğrulama
+- Motor testleri 50/50, `npm run test:app` 10/10.
+- `scripts/ui-check/gezgin.cjs`: `PART=gezgin` 31 kontrol (koyu, açık ve karartılmış kopyada), `PART=iptal` (12.000 sınıflık yapay jar), `PART=ek` (dışa aktarma, fark, motorun öldürülmesi). Hepsi geçti. `etiketler.cjs` 882 kontrol, 0 hata; `kisayollar.cjs` 19/19.
+- Paketlenmiş klasör (`electron-builder --win dir`) açıldı; asar içindeki arama işçisi ve gömülü Java çalıştı. NSIS kurulum dosyası üretilmedi.
+
+## Bilinen hatalar (sonraki fazlara)
+- Tanıma git kaynak metninden tip çıkarır; tipi bulamazsa aday listesi gösterir. "Obfuscated adları yeniden adlandır" açıkken üye adları dizinle uyuşmayabilir (denenmedi).
+- gson çıktısı hâlâ derlenmiyor: 17 tip hatası, çoğu generic çıkarımı (Faz 5/8).
+- Kesik/bozuk JAR'dan kurtarılan sınıflar gösteriliyor ama "dosya eksik" uyarısı yok (Faz 4).
+- Zip bomb sınırı, sınıf düzeyinde süre sınırı ve `ExitOnOutOfMemoryError` duruyor (Faz 4).
+- Güvenlik raporu, çözülecek bir şey yokken "%100" yazıyor (Faz 6).
+- Koşular arası küçük çıktı farkı araştırılmadı (Faz 3).
+- Yalnız gson ve yapay jar'larla denendi; gerçek bir Minecraft moduyla Faz 2 ekranları denenmedi. Müzik oynatıcısı gerçek şarkıyla denenmedi.
+
+Sıradaki adım: onay sonrası Faz 3 (ölçüm seti ve tek komutluk benchmark).

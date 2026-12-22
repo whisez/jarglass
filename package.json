@@ -10,6 +10,7 @@
   "scripts": {
     "engine": "node scripts/build-engine.mjs",
     "test:engine": "node scripts/test-engine.mjs",
+    "test:app": "node --test test/code-index.test.cjs",
     "jre": "node scripts/build-jre.mjs",
     "start": "electron .",
     "dev": "node scripts/build-engine.mjs && electron .",

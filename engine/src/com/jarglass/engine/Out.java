@@ -70,6 +70,11 @@ public final class Out {
 
     /** Throttled progress event (always emitted when done == total). */
     public static void progress(String stage, long done, long total, String current) {
+        progress(stage, done, total, current, -1, -1);
+    }
+
+    /** files/filesTotal: written source files, when the stage writes any (otherwise -1). */
+    public static void progress(String stage, long done, long total, String current, int files, int filesTotal) {
         long now = System.currentTimeMillis();
         synchronized (Out.class) {
             if (done < total && now - lastProgress < 70) return;
@@ -80,6 +85,7 @@ public final class Out {
         m.put("done", done);
         m.put("total", total);
         if (current != null) m.put("current", current);
+        if (files >= 0) { m.put("files", files); m.put("filesTotal", filesTotal); }
         emit("progress", m);
     }
 }

@@ -45,6 +45,9 @@
   <symbol id="i-up" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5"/><polyline points="11 18 5 12 11 6"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M5 12h14"/><polyline points="13 6 19 12 13 18"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></symbol>
   <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5"/><path d="M12 12v10"/></symbol>
   <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></symbol>
   <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
@@ -120,6 +123,7 @@
             </div>
           </div>
         </div>
+        <div class="recents" id="recents" hidden></div>
         <div class="features">
           <div class="feature glass"><svg><use href="#i-wrench"/></svg><div><b>5 decompiler</b><span>Vineflower 1.12 ve 1.10, CFR, Procyon, JD-Core. Çözülemeyen metotlar tek tek onarılır.</span></div></div>
           <div class="feature glass"><svg><use href="#i-tag"/></svg><div><b>Gerçek isimler</b><span>class_1234, m_1234_, func_1234 yerine Mojang, Yarn veya MCP isimleri</span></div></div>
@@ -176,7 +180,7 @@
           <div class="glass panel stages" id="stageList"></div>
           <div class="run-side"><div class="run-stage" data-scene-anchor></div>
           <div class="glass panel console">
-            <div class="panel-head"><span>Günlük</span><div class="grow"></div><span class="muted mono" id="runCurrent"></span></div>
+            <div class="panel-head"><span>Günlük</span><span id="runCounts" class="run-counts"></span><div class="grow"></div><span class="muted mono" id="runCurrent"></span></div>
             <div class="log mono" id="log"></div>
           </div></div>
         </div>
@@ -211,22 +215,34 @@
             <div class="tree-title" id="treeTitle">—</div>
             <div class="search">
               <svg><use href="#i-search"/></svg>
-              <input id="treeSearch" placeholder="Dosya ara (Ctrl+P)" aria-label="Dosya ara" spellcheck="false" autocomplete="off">
-              <button class="icon-btn" id="btnContent" aria-pressed="false" title="Dosya içinde ara (Ctrl+Shift+F)" aria-label="Dosya içinde ara"><svg><use href="#i-text"/></svg></button>
+              <input id="treeSearch" placeholder="Dosya adı" aria-label="Dosya adı" spellcheck="false" autocomplete="off">
             </div>
+            <div class="search-opts">
+              <select class="input" id="searchKind" aria-label="Ne aransın">
+                <option value="file">Dosya</option><option value="text">Kaynak metni</option><option value="class">Sınıf</option>
+                <option value="method">Metot</option><option value="field">Alan</option><option value="string">Metin sabiti</option>
+              </select>
+              <button class="opt-btn" id="btnCase" aria-pressed="false" disabled title="Büyük/küçük harf ayır" aria-label="Büyük/küçük harf ayır">Aa</button>
+              <button class="opt-btn" id="btnRegex" aria-pressed="false" disabled title="Düzenli ifade (regex)" aria-label="Düzenli ifade">.*</button>
+            </div>
+            <div class="search-note" id="searchNote" role="status"></div>
           </div>
           <div class="tree" id="tree"></div>
         </aside>
         <section class="code-pane glass">
+          <div class="tabs" id="tabs" role="tablist" aria-label="Açık dosyalar" hidden></div>
           <div class="code-head">
+            <button class="icon-btn" id="btnBack" title="Geri (Alt+←)" aria-label="Geri" disabled><svg><use href="#i-back"/></svg></button>
+            <button class="icon-btn" id="btnFwd" title="İleri (Alt+→)" aria-label="İleri" disabled><svg><use href="#i-fwd"/></svg></button>
             <div class="crumbs" id="crumbs"><span class="muted">Bir dosya seç</span></div>
             <div class="grow"></div>
             <span class="muted mono small" id="codeMeta"></span>
+            <button class="btn sm" id="btnSide" aria-pressed="false" title="Kaynağın yanında bytecode ya da başka bir motorun çıktısı (Ctrl+B)" disabled><svg><use href="#i-split"/></svg><span>Yan yana</span></button>
             <button class="icon-btn" id="btnFind" title="Bu dosyada ara (Ctrl+F)" aria-label="Bu dosyada ara"><svg><use href="#i-search"/></svg></button>
             <button class="icon-btn" id="btnCopy" title="Kopyala" aria-label="Kopyala"><svg><use href="#i-copy"/></svg></button>
             <button class="icon-btn" id="btnReveal" title="Klasörde göster" aria-label="Klasörde göster"><svg><use href="#i-folder"/></svg></button>
             <button class="icon-btn" id="btnVscode" title="VS Code'da aç" aria-label="VS Code'da aç"><svg><use href="#i-external"/></svg></button>
-            <button class="icon-btn" id="btnCloseFile" title="Dosyayı kapat (Ctrl+W)" aria-label="Dosyayı kapat"><svg><use href="#i-x"/></svg></button>
+            <button class="icon-btn" id="btnExport" title="Dosyayı dışa aktar" aria-label="Dosyayı dışa aktar" disabled><svg><use href="#i-upload"/></svg></button>
           </div>
           <div class="find-bar" id="findBar" hidden>
             <div class="search"><svg><use href="#i-search"/></svg><input id="findInput" placeholder="Bu dosyada ara" aria-label="Bu dosyada ara" spellcheck="false" autocomplete="off"></div>
@@ -235,7 +251,25 @@
             <button class="icon-btn" id="findNext" title="Sonraki (Enter)" aria-label="Sonraki eşleşme"><svg><use href="#i-down"/></svg></button>
             <button class="icon-btn" id="findClose" title="Kapat (Esc)" aria-label="Aramayı kapat"><svg><use href="#i-x"/></svg></button>
           </div>
-          <div class="code" id="code"><div class="code-placeholder"><svg><use href="#i-filecode"/></svg><span>Soldan bir dosya seç</span></div></div>
+          <div class="code-split" id="codeSplit">
+            <div class="code" id="code"><div class="code-placeholder"><svg><use href="#i-filecode"/></svg><span>Soldan bir dosya seç</span></div></div>
+            <div class="side-pane" id="sidePane" hidden>
+              <div class="side-head">
+                <select class="input" id="sideMode" aria-label="Yan bölmede ne gösterilsin">
+                  <option value="bytecode">Bytecode</option><option value="vineflower-legacy">Vineflower 1.10</option>
+                  <option value="cfr">CFR</option><option value="procyon">Procyon</option><option value="jdcore">JD-Core</option>
+                </select>
+                <span class="muted small" id="sideMeta"></span><div class="grow"></div>
+                <button class="icon-btn" id="sideClose" title="Yan bölmeyi kapat" aria-label="Yan bölmeyi kapat"><svg><use href="#i-x"/></svg></button>
+              </div>
+              <div class="code" id="sideCode"></div>
+            </div>
+          </div>
+          <div class="use-panel" id="panel" hidden>
+            <div class="side-head"><b id="panelTitle"></b><span class="muted small" id="panelNote"></span><div class="grow"></div>
+              <button class="icon-btn" id="panelClose" title="Kapat (Esc)" aria-label="Paneli kapat"><svg><use href="#i-x"/></svg></button></div>
+            <div class="use-list" id="panelList"></div>
+          </div>
         </section>
       </div>
     </section>
@@ -334,11 +368,22 @@
   </div>
 </div>
 
+<div class="bc-overlay" id="diffOverlay">
+  <div class="bc-modal glass" role="dialog" aria-modal="true" aria-labelledby="diffTitle">
+    <div class="bc-head"><div class="bc-title" id="diffTitle">—</div><span class="muted small" id="diffMeta"></span>
+      <button class="btn sm" id="diffPrev" disabled>Önceki fark</button><button class="btn sm" id="diffNext" disabled>Sonraki fark</button>
+      <button class="icon-btn" id="diffClose" title="Kapat (Esc)" aria-label="Kapat"><svg><use href="#i-x"/></svg></button></div>
+    <div class="code" id="diffCode"></div>
+  </div>
+</div>
+<div class="menu glass" id="menu" role="menu" hidden></div>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script src="highlight.js"></script>
+<script src="vlist.js"></script>
 <script src="jar-screens.js"></script>
 <script src="search.js"></script>
+<script src="explorer.js"></script>
 <script src="app.js"></script>
 <script type="module" src="scene.js"></script>
 <script src="media.js"></script>

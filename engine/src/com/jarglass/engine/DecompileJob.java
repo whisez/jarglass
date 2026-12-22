@@ -85,6 +85,7 @@ public final class DecompileJob {
     private final FlowClean.Stats flowStats = new FlowClean.Stats();
     private final DeobfPipeline.Report pipelineReport = new DeobfPipeline.Report();
     private long decompileTotal = 1;
+    private int writeTotal; // top-level classes that will be written
     private long repairDeadline;
     private int repairBudgetMinutes = 20;
     private final Set<String> unmapped = ConcurrentHashMap.newKeySet();
@@ -114,6 +115,11 @@ public final class DecompileJob {
         Path outRoot = prepareOutput(input);
         Out.info("Çıktı klasörü: " + outRoot);
         tmp = Files.createTempDirectory("jarglass-");
+        // a killed process cannot clean up after itself: the UI removes exactly these two when the job is cancelled
+        Map<String, Object> places = new LinkedHashMap<>();
+        places.put("path", outRoot.toString());
+        places.put("tmp", tmp.toString());
+        Out.emit("output", places);
         try {
             loadMappings(analysis);
             matchEmbeddedMinecraft(mainJar, analysis);
@@ -135,7 +141,10 @@ public final class DecompileJob {
             // ---- decompile
             Out.stage("decompile", "Vineflower ile kaynak koda çevriliyor");
             decompileTotal = 0;
-            for (Unit u : units) decompileTotal += Math.max(0, u.classes - u.skipGroups.size()) + u.topLevel;
+            for (Unit u : units) {
+                decompileTotal += Math.max(0, u.classes - u.skipGroups.size()) + u.topLevel;
+                writeTotal += u.topLevel;
+            }
             for (Unit u : units) decompileUnit(u, units);
             // the budget grows with the jar: a small protected jar should not sit for 20 minutes on hopeless methods
             repairBudgetMinutes = (int) Math.max(1, Math.min(cfg.repairMinutes, 1 + decompileTotal / 400));
@@ -156,7 +165,6 @@ public final class DecompileJob {
 
             // ---- report + zip
             Out.stage("finish", "Rapor ve arşiv hazırlanıyor");
-            Files.writeString(outRoot.resolve(".jarglass"), "JarGlass output marker\n");
             int cfrTotal = units.stream().mapToInt(x -> x.cfrReplaced.size()).sum();
             int methodsFixed = units.stream().mapToInt(x -> x.legacyMethods + x.cfrMethods + x.procyonMethods + x.jdMethods).sum();
             int failTotal = units.stream().mapToInt(x -> x.stillFailing.size()).sum();
@@ -170,9 +178,15 @@ public final class DecompileJob {
             String zipPath = null;
             if (cfg.zip) {
                 Path zip = outRoot.resolveSibling(outRoot.getFileName() + ".zip");
-                zipDir(outRoot, zip);
+                Path part = zip.resolveSibling(zip.getFileName() + ".part");
+                zipDir(outRoot, part);
+                Files.move(part, zip, StandardCopyOption.REPLACE_EXISTING);
                 zipPath = zip.toString();
             }
+            List<OutputIndex.Archive> archives = new ArrayList<>();
+            for (Unit u : units)
+                if (u.remappedJar != null && !u.saved.isEmpty()) archives.add(new OutputIndex.Archive(u.label, u.srcDir, u.remappedJar, u.saved));
+            OutputIndex.finish(outRoot, input, archives);
 
             Map<String, Object> done = new LinkedHashMap<>();
             done.put("output", outRoot.toString());
@@ -238,6 +252,7 @@ public final class DecompileJob {
             }
         }
         Files.createDirectories(out);
+        OutputIndex.begin(out, input);
         return out;
     }
 
@@ -860,7 +875,7 @@ public final class DecompileJob {
 
     private void decompileProgress(String current) {
         long done = (long) processedCount.get() + decompiledCount.get();
-        Out.progress("decompile", Math.min(done, decompileTotal), Math.max(1, decompileTotal), current);
+        Out.progress("decompile", Math.min(done, decompileTotal), Math.max(1, decompileTotal), current, decompiledCount.get(), writeTotal);
     }
 
     static boolean noLvt(Unit u) {
@@ -1585,7 +1600,7 @@ public final class DecompileJob {
         Files.walkFileTree(dir, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (!file.getFileName().toString().equals(".jarglass")) files.add(file);
+                if (!file.getFileName().toString().equals(OutputIndex.MARKER)) files.add(file);
                 return FileVisitResult.CONTINUE;
             }
         });

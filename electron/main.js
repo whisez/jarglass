@@ -1,6 +1,7 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, session, desktopCapturer, screen } = require('electron');
-const { spawn, execFile } = require('node:child_process');
+const { spawn, execFile, spawnSync } = require('node:child_process');
+const { Worker } = require('node:worker_threads');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -25,7 +26,10 @@ const historyFile = path.join(userData, 'history.json');
 
 let win;
 const jobs = new Map(); // jobId -> child process
+const places = new Map(); // jobId -> {path, tmp}: motorun bu iş için açtığı klasörler
+const cancelled = new Set();
 const allowedRoots = new Set(); // directories the renderer may browse (decompile outputs)
+const revealable = new Set(); // bu uygulamanın ürettiği tekil dosyalar (zip, korunmuş jar)
 
 // ---------------------------------------------------------------- java
 
@@ -57,7 +61,7 @@ function heapArg(cmd) {
 // for these the JVM never runs long enough to benefit from C2's extra optimization passes, so
 // capping tiered compilation at C1 removes pure warm-up overhead without changing any output
 // (same bytecode semantics, just compiled less aggressively) and shortens process startup.
-const SHORT_LIVED_COMMANDS = new Set(['analyze', 'inventory', 'bytecode', 'versions', 'mapping', 'scan']);
+const SHORT_LIVED_COMMANDS = new Set(['analyze', 'inventory', 'bytecode', 'versions', 'mapping', 'scan', 'source-bytecode', 'source-engine', 'usages', 'diff', 'diff-class']);
 
 function engineArgs(extra, heapOverride, javaBin) {
   const heap = heapOverride || heapArg(extra[0]);
@@ -115,6 +119,7 @@ function runEngine(args, onEvent, jobId, heapOverride) {
     let gotOutput = false;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
+      if (!chunk.includes('\n')) { buf += chunk; return; } // tek satırlık dev JSON her parçada baştan taranmasın
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
@@ -142,6 +147,19 @@ function runEngine(args, onEvent, jobId, heapOverride) {
       resolve(code);
     });
   });
+}
+
+/** Yarım kalan işin izlerini siler. Yalnız motorun bu iş için açtığını bildirdiği ve "tamamlanmadı" işaretli klasöre dokunur. */
+function cleanUp(jobId, removeOutput) {
+  const p = places.get(jobId);
+  places.delete(jobId);
+  if (!p) return;
+  const rm = (target) => { try { fs.rmSync(target, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 }); } catch { /* kilitli dosya: işletim sistemi temizler */ } };
+  if (typeof p.tmp === 'string' && path.basename(p.tmp).startsWith('jarglass-') && path.resolve(path.dirname(p.tmp)).toLowerCase() === path.resolve(os.tmpdir()).toLowerCase()) rm(p.tmp);
+  if (removeOutput && typeof p.path === 'string' && readJson(path.join(p.path, '.jarglass'), {}).complete === false) {
+    rm(p.path);
+    rm(p.path + '.zip.part');
+  }
 }
 
 function killTree(child) {
@@ -267,37 +285,72 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   stopMediaBridge();
-  for (const c of jobs.values()) killTree(c);
+  for (const [id, child] of jobs) {
+    // çıkışta beklemeden öldürülür ki yarım klasör silinebilsin
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+    else child.kill('SIGKILL');
+    cleanUp(id, true);
+  }
   app.quit();
 });
 
 // ---------------------------------------------------------------- ipc
 
-ipcMain.handle('settings:get', () => loadSettings());
-ipcMain.handle('settings:set', (_e, s) => {
+/** Her çağrı yalnız uygulamanın kendi penceresinden gelebilir. */
+function handle(channel, fn) {
+  ipcMain.handle(channel, (e, ...args) => {
+    if (!win || win.isDestroyed() || e.senderFrame !== win.webContents.mainFrame) throw new Error('Yetkisiz çağrı');
+    return fn(e, ...args);
+  });
+}
+const isStr = (v, max = 4096) => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0');
+const isArchive = (f) => isStr(f, 32767) && path.isAbsolute(f) && /\.(jar|zip|litemod)$/i.test(f);
+const isClassName = (n) => isStr(n, 1000) && !n.startsWith('-');
+const isOutput = (dir) => isStr(dir, 32767) && path.isAbsolute(dir) && fs.existsSync(path.join(dir, '.jarglass'));
+
+/** Tek sonuç üreten motor komutu. */
+async function engineOnce(args, type, fallback) {
+  let result = null;
+  let error = null;
+  await runEngine(args, (ev) => {
+    if (ev.type === type) result = ev;
+    else if (ev.type === 'error') error = ev.msg;
+  });
+  if (!result && !error) error = fallback;
+  return { result, error };
+}
+const BAD_INPUT = { result: null, error: 'Geçersiz istek' };
+
+
+handle('settings:get', () => loadSettings());
+handle('settings:set', (_e, s) => {
   const next = cleanSettings(s);
   writeJson(settingsFile, next);
   if (nativeTheme.themeSource !== next.theme) applyTheme(next.theme);
   return true;
 });
 
-ipcMain.handle('history:get', () => {
+handle('history:get', () => {
   const h = readJson(historyFile, []);
-  for (const item of h) if (item.output && fs.existsSync(item.output)) allowedRoots.add(path.resolve(item.output));
-  return h.map((item) => ({ ...item, exists: !!item.output && fs.existsSync(item.output) }));
+  return h.map((item) => {
+    const exists = isOutput(item.output);
+    if (exists) allowedRoots.add(path.resolve(item.output));
+    return { ...item, exists };
+  });
 });
-ipcMain.handle('history:add', (_e, item) => {
+handle('history:add', (_e, item) => {
+  if (!item || !isStr(item.output, 32767) || !insideAllowed(item.output)) return false;
   const h = readJson(historyFile, []).filter((x) => x.output !== item.output);
   h.unshift(item);
   writeJson(historyFile, h.slice(0, 40));
   return true;
 });
-ipcMain.handle('history:remove', (_e, output) => {
+handle('history:remove', (_e, output) => {
   writeJson(historyFile, readJson(historyFile, []).filter((x) => x.output !== output));
   return true;
 });
 
-ipcMain.handle('dialog:jars', async () => {
+handle('dialog:jars', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'JAR seç',
     properties: ['openFile', 'multiSelections'],
@@ -305,23 +358,24 @@ ipcMain.handle('dialog:jars', async () => {
   });
   return r.canceled ? [] : r.filePaths;
 });
-ipcMain.handle('dialog:folder', async (_e, title) => {
+handle('dialog:folder', async (_e, title) => {
   const r = await dialog.showOpenDialog(win, { title: title || 'Klasör seç', properties: ['openDirectory', 'createDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
 
 /** Expands dropped paths: folders become the jars they contain (one level + mods/). */
-ipcMain.handle('paths:expand', (_e, paths) => {
+handle('paths:expand', (_e, paths) => {
   const out = [];
-  const isArchive = (f) => /\.(jar|zip|litemod)$/i.test(f);
+  if (!Array.isArray(paths)) return out;
   for (const p of paths) {
+    if (!isStr(p, 32767) || !path.isAbsolute(p)) continue;
     try {
       const st = fs.statSync(p);
       if (st.isFile() && isArchive(p)) out.push(p);
       else if (st.isDirectory()) {
         for (const f of fs.readdirSync(p)) {
           const full = path.join(p, f);
-          if (isArchive(f) && fs.statSync(full).isFile()) out.push(full);
+          if (isArchive(full) && fs.statSync(full).isFile()) out.push(full);
         }
       }
     } catch { /* ignore */ }
@@ -329,74 +383,45 @@ ipcMain.handle('paths:expand', (_e, paths) => {
   return [...new Set(out)];
 });
 
-ipcMain.handle('engine:analyze', async (_e, file) => {
-  let result = null;
-  let error = null;
-  await runEngine(['analyze', file], (ev) => {
-    if (ev.type === 'analysis') result = ev;
-    else if (ev.type === 'error') error = ev.msg;
-  });
-  if (!result && !error) error = 'Analiz başarısız (Java 17+ gerekli olabilir)';
-  return { result, error };
+handle('engine:analyze', (_e, file) => (isArchive(file) ? engineOnce(['analyze', file], 'analysis', 'Analiz başarısız (Java 17+ gerekli olabilir)') : BAD_INPUT));
+
+handle('engine:inventory', (_e, file) => (isArchive(file) ? engineOnce(['inventory', file], 'inventory', 'JAR envanteri çıkarılamadı (Java 17+ gerekli olabilir)') : BAD_INPUT));
+
+handle('engine:bytecode', (_e, file, cls) => (isArchive(file) && isClassName(cls) ? engineOnce(['bytecode', file, cls], 'bytecode', 'Bytecode okunamadı (Java 17+ gerekli olabilir)') : BAD_INPUT));
+
+handle('engine:mapping', (_e, version, sourceNs, targets) => {
+  const ok = isStr(version, 40) && /^[\w.\- ]+$/.test(version) && ['intermediary', 'srg', 'mcp'].includes(sourceNs)
+    && Array.isArray(targets) && targets.length > 0 && targets.length <= 2 && targets.every((t) => ['mojang', 'yarn', 'mcp'].includes(t));
+  return ok ? engineOnce(['mapping', cacheDir, version, sourceNs, targets.join(',')], 'mapping', 'Eşleme indirilemedi (internet bağlantısı veya Java 17+ gerekli olabilir)') : BAD_INPUT;
 });
 
-ipcMain.handle('engine:inventory', async (_e, file) => {
-  let result = null;
-  let error = null;
-  await runEngine(['inventory', file], (ev) => {
-    if (ev.type === 'inventory') result = ev;
-    else if (ev.type === 'error') error = ev.msg;
-  });
-  if (!result && !error) error = 'JAR envanteri çıkarılamadı (Java 17+ gerekli olabilir)';
-  return { result, error };
-});
+handle('engine:benchmark', () => engineOnce(['benchmark'], 'benchmark', 'Benchmark çalıştırılamadı (Java 17+ gerekli olabilir)'));
 
-ipcMain.handle('engine:bytecode', async (_e, file, className) => {
-  let result = null;
-  let error = null;
-  await runEngine(['bytecode', file, className], (ev) => {
-    if (ev.type === 'bytecode') result = ev;
-    else if (ev.type === 'error') error = ev.msg;
-  });
-  if (!result && !error) error = 'Bytecode okunamadı (Java 17+ gerekli olabilir)';
-  return { result, error };
-});
+handle('engine:scan', (_e, file) => (isArchive(file) ? engineOnce(['scan', file], 'scan', 'Tarama başarısız (Java 17+ gerekli olabilir)') : BAD_INPUT));
 
-ipcMain.handle('engine:mapping', async (_e, version, sourceNs, targets) => {
-  let result = null;
-  let error = null;
-  await runEngine(['mapping', cacheDir, version, sourceNs, targets.join(',')], (ev) => {
-    if (ev.type === 'mapping') result = ev;
-    else if (ev.type === 'error') error = ev.msg;
-  });
-  if (!result && !error) error = 'Eşleme indirilemedi (internet bağlantısı veya Java 17+ gerekli olabilir)';
-  return { result, error };
-});
+// ---- iki JAR sürümünün karşılaştırması
+handle('engine:diff', (_e, a, b) => (isArchive(a) && isArchive(b) ? engineOnce(['diff', a, b], 'diff', 'Karşılaştırma yapılamadı') : BAD_INPUT));
+handle('engine:diffClass', (_e, a, b, cls) => (isArchive(a) && isArchive(b) && isClassName(cls) ? engineOnce(['diff-class', a, b, cls], 'diff-class', 'Sınıf karşılaştırılamadı') : BAD_INPUT));
 
-ipcMain.handle('engine:benchmark', async () => {
-  let result = null;
-  let error = null;
-  await runEngine(['benchmark'], (ev) => {
-    if (ev.type === 'benchmark') result = ev;
-    else if (ev.type === 'error') error = ev.msg;
-  });
-  if (!result && !error) error = 'Benchmark çalıştırılamadı (Java 17+ gerekli olabilir)';
-  return { result, error };
-});
-
-ipcMain.handle('engine:scan', async (_e, file) => {
-  let result = null;
-  let error = null;
-  await runEngine(['scan', file], (ev) => {
-    if (ev.type === 'scan') result = ev;
-    else if (ev.type === 'error') error = ev.msg;
-  });
-  if (!result && !error) error = 'Tarama başarısız (Java 17+ gerekli olabilir)';
-  return { result, error };
+// ---- açık çıktının sınıfları (.jarglass.d)
+const isUnit = (u) => Number.isInteger(u) && u >= 0 && u < 10000;
+handle('source:bytecode', (_e, root, unit, list) => (insideAllowed(root) && isUnit(unit) && Array.isArray(list) && list.length > 0 && list.length <= 60 && list.every(isClassName)
+  ? engineOnce(['source-bytecode', root, String(unit), ...list], 'bytecode', 'Bytecode okunamadı') : BAD_INPUT));
+handle('source:engine', (_e, root, unit, cls, engine) => (insideAllowed(root) && isUnit(unit) && isClassName(cls) && ['vineflower-legacy', 'cfr', 'procyon', 'jdcore'].includes(engine)
+  ? engineOnce(['source-engine', root, String(unit), cls, engine], 'source', 'Bu motor sınıfı çözemedi') : BAD_INPUT));
+handle('source:usages', async (_e, root, t) => {
+  if (!insideAllowed(root) || !t || !isClassName(t.cls) || !['class', 'method', 'field'].includes(t.kind)) return BAD_INPUT;
+  const member = t.kind === 'class' ? [] : [String(t.name || ''), String(t.desc || '')];
+  const r = await engineOnce(['usages', root, t.cls, t.kind, ...member], 'usages', 'Kullanımlar aranamadı');
+  if (r.error) return r;
+  try {
+    const lines = await index.call('usageLines', { root, usages: r.result.usages, kind: t.kind, name: String(t.name || ''), cls: t.cls }, 30000);
+    return { result: { lines, total: r.result.total, truncated: r.result.truncated }, error: null };
+  } catch (e) { return { result: null, error: e.message }; }
 });
 
 let versionsCache = null;
-ipcMain.handle('engine:versions', async () => {
+handle('engine:versions', async () => {
   if (versionsCache) return versionsCache;
   let list = [];
   await runEngine(['versions', cacheDir], (ev) => { if (ev.type === 'versions') list = ev.list; });
@@ -404,18 +429,33 @@ ipcMain.handle('engine:versions', async () => {
   return list;
 });
 
-ipcMain.handle('engine:decompile', async (e, jobId, cfg) => {
+handle('engine:decompile', async (e, jobId, cfg) => {
+  if (!isStr(jobId, 80) || !cfg || !isArchive(cfg.input) || (cfg.output != null && !(isStr(cfg.output, 32767) && path.isAbsolute(cfg.output)))) {
+    e.sender.send('engine:event', jobId, { type: 'error', msg: 'Geçersiz istek' });
+    return 1;
+  }
   const config = { ...cfg, cacheDir };
   const payload = Buffer.from(JSON.stringify(config), 'utf8').toString('base64');
   const send = (ev) => { if (!e.sender.isDestroyed()) e.sender.send('engine:event', jobId, ev); };
   const code = await runEngine(['decompile', payload], (ev) => {
-    if (ev.type === 'done' && ev.output) allowedRoots.add(path.resolve(ev.output));
+    if (ev.type === 'output') { places.set(jobId, ev); return; }
+    if (ev.type === 'done' && ev.output) {
+      allowedRoots.add(path.resolve(ev.output));
+      if (ev.zip) revealable.add(path.resolve(ev.zip));
+      index.call('forget', {}).catch(() => {}); // aynı klasör yeniden üretilmiş olabilir
+    }
     send(ev);
   }, jobId);
+  // İptalde yarım klasör silinir; hatada yazılabilen kaynaklar kullanıcıya bırakılır.
+  const wasCancelled = cancelled.delete(jobId);
+  const left = !wasCancelled && code !== 0 ? places.get(jobId)?.path : null;
+  cleanUp(jobId, wasCancelled);
+  if (left && fs.existsSync(path.join(left, 'src'))) { allowedRoots.add(path.resolve(left)); send({ type: 'partial', output: left }); }
   return code;
 });
 
-ipcMain.handle('engine:protect', async (e, jobId, cfg) => {
+handle('engine:protect', async (e, jobId, cfg) => {
+  if (!cfg || !isArchive(cfg.input)) return BAD_INPUT;
   const payload = Buffer.from(JSON.stringify(cfg), 'utf8').toString('base64');
   const send = (ev) => { if (jobId && !e.sender.isDestroyed()) e.sender.send('engine:event', jobId, ev); };
   let result = null;
@@ -426,15 +466,19 @@ ipcMain.handle('engine:protect', async (e, jobId, cfg) => {
     else if (ev.type === 'error') error = ev.msg;
   }, jobId);
   if (!result && !error) error = 'Koruma başarısız oldu';
+  if (result && isStr(result.output, 32767)) revealable.add(path.resolve(result.output));
   return { result, error };
 });
 
-ipcMain.handle('engine:cancel', (_e, jobId) => {
-  killTree(jobs.get(jobId));
+handle('engine:cancel', (_e, jobId) => {
+  const child = jobs.get(jobId);
+  if (!child) return false;
+  cancelled.add(jobId);
+  killTree(child);
   return true;
 });
 
-ipcMain.handle('engine:info', async () => {
+handle('engine:info', async () => {
   const java = findJava();
   return new Promise((resolve) => {
     execFile(java, ['-version'], { windowsHide: true }, (err, _out, stderr) => {
@@ -452,13 +496,13 @@ ipcMain.handle('engine:info', async () => {
   });
 });
 
-ipcMain.handle('cache:clear', () => {
+handle('cache:clear', () => {
   fs.rmSync(cacheDir, { recursive: true, force: true });
   fs.mkdirSync(cacheDir, { recursive: true });
   versionsCache = null;
   return true;
 });
-ipcMain.handle('cache:size', () => dirSize(cacheDir));
+handle('cache:size', () => dirSize(cacheDir));
 
 function dirSize(dir) {
   let total = 0;
@@ -474,6 +518,7 @@ function dirSize(dir) {
 // ---------------------------------------------------------------- file browser (restricted to outputs)
 
 function insideAllowed(p) {
+  if (!isStr(p, 32767) || !path.isAbsolute(p)) return false;
   const r = path.resolve(p);
   for (const a of allowedRoots) {
     if (r === a || r.startsWith(a + path.sep)) return true;
@@ -481,105 +526,109 @@ function insideAllowed(p) {
   return false;
 }
 
-ipcMain.handle('fs:allow', (_e, dir) => {
+handle('fs:allow', (_e, dir) => {
   // only directories that carry our output marker can be opened from history
-  if (dir && fs.existsSync(path.join(dir, '.jarglass'))) { allowedRoots.add(path.resolve(dir)); return true; }
+  if (isOutput(dir)) { allowedRoots.add(path.resolve(dir)); return true; }
   return false;
 });
 
-ipcMain.handle('fs:list', async (_e, dir) => {
-  if (!insideAllowed(dir)) return [];
-  try {
-    return (await fs.promises.readdir(dir, { withFileTypes: true }))
-      .filter((d) => d.name !== '.jarglass')
-      .map((d) => ({ name: d.name, path: path.join(dir, d.name), dir: d.isDirectory() }))
-      .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, 'en') : a.dir ? -1 : 1));
-  } catch { return []; }
-});
-
-ipcMain.handle('fs:walk', async (_e, dir) => {
-  // flat list of files (for quick search), capped; async so huge outputs never block the window
-  if (!insideAllowed(dir)) return [];
-  const out = [];
-  const walk = async (d) => {
-    if (out.length > 150000) return;
-    let entries;
-    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
-    for (const f of entries) {
-      const p = path.join(d, f.name);
-      if (f.isDirectory()) await walk(p);
-      else if (f.name !== '.jarglass') out.push(path.relative(dir, p).split(path.sep).join('/'));
-    }
+/**
+ * code-worker.js ile konuşur. "latest" iş parçacığında yeni istek öncekini öldürür (eski arama sonucu beklenmez);
+ * süresi aşılan istek de öldürülür: kötü yazılmış bir düzenli ifade uygulamayı kilitleyemez.
+ */
+function workerPool(latest) {
+  let worker = null;
+  let seq = 0;
+  const waiting = new Map();
+  const stop = (why) => {
+    worker?.terminate();
+    worker = null;
+    for (const w of waiting.values()) { clearTimeout(w.timer); w.reject(why); }
+    waiting.clear();
   };
-  await walk(dir);
-  return out;
-});
+  const start = () => {
+    const me = new Worker(path.join(__dirname, 'code-worker.js'));
+    me.on('message', ({ id, value, error }) => {
+      const w = waiting.get(id);
+      if (!w) return;
+      waiting.delete(id);
+      clearTimeout(w.timer);
+      if (error) w.reject(new Error(error)); else w.resolve(value);
+    });
+    me.on('error', (e) => { if (worker === me) stop(e); });
+    me.unref();
+    return me;
+  };
+  return {
+    call(op, args, timeout = 20000) {
+      if (latest && waiting.size) stop(Object.assign(new Error('stale'), { stale: true }));
+      worker ||= start();
+      const id = ++seq;
+      return new Promise((resolve, reject) => {
+        waiting.set(id, { resolve, reject, timer: setTimeout(() => stop(new Error('İşlem çok uzun sürdü, durduruldu')), timeout) });
+        worker.postMessage({ id, op, args });
+      });
+    },
+  };
+}
+const index = workerPool(false);
+const searcher = workerPool(true);
+const ask = async (root, run, none) => {
+  if (!insideAllowed(root)) return none;
+  try { return await run(); } catch (e) { return e.stale ? { ...none, stale: true } : { ...none, error: e.message }; }
+};
 
-// Kaynakların içinde metin arama. Yeni bir arama öncekini durdurur; pencereyi bloklamaz.
-const SEARCH_EXT = new Set(['.java', '.kt', '.json', '.toml', '.md', '.txt', '.properties', '.cfg', '.mf', '.xml', '.yml', '.yaml', '.gradle', '.accesswidener', '.fsh', '.vsh', '.glsl', '.lang', '.mcmeta']);
-const SEARCH_LIMIT = 500;
-let searchSeq = 0;
-ipcMain.handle('fs:search', async (_e, dir, query) => {
+handle('fs:walk', async (_e, root) => { const r = await ask(root, () => index.call('walk', { root }, 60000), {}); return Array.isArray(r) ? r : []; });
+handle('code:search', (_e, root, o) => {
   const none = { results: [], truncated: false, files: 0 };
-  if (typeof dir !== 'string' || typeof query !== 'string' || !insideAllowed(dir)) return none;
-  const q = query.trim().toLowerCase();
-  if (q.length < 2 || q.length > 200) return none;
-  const seq = ++searchSeq;
-  const files = [];
-  const walk = async (d) => {
-    let entries;
-    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
-    for (const f of entries) {
-      if (seq !== searchSeq) return;
-      const p = path.join(d, f.name);
-      if (f.isDirectory()) await walk(p);
-      else if (SEARCH_EXT.has(path.extname(f.name).toLowerCase())) files.push(p);
+  if (!o || !isStr(o.query, 300) || !['text', 'string', 'class', 'method', 'field'].includes(o.kind)) return none;
+  const opts = { query: o.query, kind: o.kind, regex: !!o.regex, matchCase: !!o.matchCase };
+  return ask(root, () => searcher.call('search', { root, opts }), none);
+});
+handle('code:file', (_e, root, rel) => (isStr(rel) ? ask(root, () => index.call('file', { root, rel }), {}) : []));
+handle('code:resolve', (_e, root, rel, offset) => (isStr(rel) && Number.isInteger(offset) ? ask(root, () => index.call('resolve', { root, rel, offset }), {}) : null));
+handle('code:memberAt', (_e, root, rel, offset) => (isStr(rel) && Number.isInteger(offset) ? ask(root, () => index.call('memberAt', { root, rel, offset }), {}) : null));
+handle('code:locate', (_e, root, t) => (t && isClassName(t.cls) && ['class', 'method', 'field'].includes(t.kind)
+  ? ask(root, () => index.call('locate', { root, target: { cls: t.cls, kind: t.kind, name: String(t.name || ''), desc: String(t.desc || '') } }), {}) : null));
+
+/** Tek dosyayı ya da bir paketi seçilen yere kopyalar; var olan hiçbir şeyin üstüne yazmaz. */
+handle('code:export', async (_e, root, rel) => {
+  const from = isStr(rel) ? path.resolve(root, rel) : '';
+  if (!insideAllowed(root) || !insideAllowed(from) || !fs.existsSync(from)) return { error: 'Geçersiz istek' };
+  try {
+    if (fs.statSync(from).isFile()) {
+      const r = await dialog.showSaveDialog(win, { title: 'Dosyayı dışa aktar', defaultPath: path.join(app.getPath('documents'), path.basename(from)) });
+      if (r.canceled || !r.filePath) return { canceled: true };
+      await fs.promises.copyFile(from, r.filePath);
+      revealable.add(path.resolve(r.filePath));
+      return { path: r.filePath, files: 1 };
     }
-  };
-  await walk(dir);
-  files.sort();
-  const hits = new Map(); // dosya sırası -> eşleşmeler; paralel okumada sıra korunur
-  let next = 0, total = 0, scanned = 0;
-  const worker = async () => {
-    while (next < files.length && total < SEARCH_LIMIT && seq === searchSeq) {
-      const i = next++;
-      let text;
-      try {
-        if ((await fs.promises.stat(files[i])).size > 6 * 1024 * 1024) continue;
-        text = await fs.promises.readFile(files[i], 'utf8');
-      } catch { continue; }
-      scanned++;
-      if (!text.toLowerCase().includes(q)) continue;
-      const found = [];
-      const lines = text.split(/\r\n?|\n/);
-      for (let n = 0; n < lines.length && total < SEARCH_LIMIT; n++) {
-        const at = lines[n].toLowerCase().indexOf(q);
-        if (at < 0) continue;
-        const from = Math.max(0, at - 40);
-        found.push({ file: path.relative(dir, files[i]).split(path.sep).join('/'), line: n + 1, text: lines[n].slice(from, from + 200).trim() });
-        total++;
-      }
-      hits.set(i, found);
-    }
-  };
-  await Promise.all(Array.from({ length: 12 }, worker));
-  if (seq !== searchSeq) return { ...none, stale: true };
-  const results = [...hits.keys()].sort((a, b) => a - b).flatMap((k) => hits.get(k));
-  return { results, truncated: total >= SEARCH_LIMIT, files: scanned };
+    const r = await dialog.showOpenDialog(win, { title: 'Nereye aktarılsın?', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled) return { canceled: true };
+    if (insideAllowed(r.filePaths[0])) return { error: 'Çıktı klasörünün dışında bir yer seç' };
+    const base = path.join(r.filePaths[0], path.basename(from));
+    let to = base;
+    for (let n = 2; fs.existsSync(to); n++) to = `${base}-${n}`;
+    await fs.promises.cp(from, to, { recursive: true, errorOnExist: true, filter: (p) => !path.basename(p).startsWith('.jarglass') });
+    revealable.add(path.resolve(to));
+    let files = 0;
+    for (const e of await fs.promises.readdir(to, { recursive: true, withFileTypes: true })) if (e.isFile()) files++;
+    return { path: to, files };
+  } catch (e) { return { error: 'Aktarılamadı: ' + e.message }; }
 });
 
-ipcMain.handle('fs:read', (_e, file) => {
+handle('fs:read', async (_e, file) => {
   if (!insideAllowed(file)) return { error: 'Erişim yok' };
   try {
-    const st = fs.statSync(file);
+    const st = await fs.promises.stat(file);
     const ext = path.extname(file).toLowerCase();
     if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'].includes(ext)) {
       if (st.size > 8 * 1024 * 1024) return { error: 'Görsel çok büyük' };
       const mime = ext === '.jpg' ? 'image/jpeg' : 'image/' + ext.slice(1).replace('ico', 'x-icon');
-      return { image: `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`, size: st.size };
+      return { image: `data:${mime};base64,${(await fs.promises.readFile(file)).toString('base64')}`, size: st.size };
     }
     if (st.size > 6 * 1024 * 1024) return { error: 'Dosya çok büyük (' + (st.size / 1048576).toFixed(1) + ' MB)', size: st.size };
-    const buf = fs.readFileSync(file);
+    const buf = await fs.promises.readFile(file);
     const binary = buf.subarray(0, Math.min(buf.length, 8000)).includes(0);
     if (binary) return { binary: true, size: st.size };
     return { text: buf.toString('utf8'), size: st.size };
@@ -588,16 +637,21 @@ ipcMain.handle('fs:read', (_e, file) => {
   }
 });
 
-ipcMain.handle('shell:open', (_e, p) => (insideAllowed(p) || fs.existsSync(p) ? shell.openPath(p) : 'not allowed'));
-ipcMain.handle('shell:show', (_e, p) => { shell.showItemInFolder(p); return true; });
-ipcMain.handle('shell:vscode', (_e, dir) => new Promise((resolve) => {
+// Yalnız klasör açılır: çıktıdaki bir dosya (ör. JAR'dan kopyalanmış .bat) yanlışlıkla çalıştırılamaz.
+handle('shell:open', (_e, p) => (insideAllowed(p) && fs.existsSync(p) && fs.statSync(p).isDirectory() ? shell.openPath(p) : 'not allowed'));
+handle('shell:show', (_e, p) => {
+  if (!isStr(p, 32767) || !(insideAllowed(p) || revealable.has(path.resolve(p)))) return false;
+  shell.showItemInFolder(p);
+  return true;
+});
+handle('shell:vscode', (_e, dir) => new Promise((resolve) => {
   if (!insideAllowed(dir)) return resolve(false);
   const child = spawn(process.platform === 'win32' ? 'code.cmd' : 'code', [dir], { shell: process.platform === 'win32', windowsHide: true, detached: true, stdio: 'ignore' });
   child.on('error', () => resolve(false));
   child.unref();
   setTimeout(() => resolve(true), 400);
 }));
-ipcMain.handle('shell:external', (_e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return true; });
+handle('shell:external', (_e, url) => { if (isStr(url) && /^https:\/\//.test(url)) shell.openExternal(url); return true; });
 
 // ---------------------------------------------------------------- now playing (Windows media session)
 
@@ -647,11 +701,11 @@ function stopMediaBridge() {
   setTimeout(() => killTree(m), 500);
 }
 
-ipcMain.handle('media:cmd', (_e, cmd) => {
+handle('media:cmd', (_e, cmd) => {
   if (media && ['toggle', 'next', 'prev'].includes(cmd)) media.stdin.write(cmd + '\n');
   return !!media;
 });
-ipcMain.handle('media:last', () => lastTrack);
+handle('media:last', () => lastTrack);
 
 // ---------------------------------------------------------------- synced lyrics (lrclib.net, free, no account)
 
@@ -694,7 +748,7 @@ function pickBestLyric(list, duration) {
   return pool[0];
 }
 
-ipcMain.handle('lyrics:get', async (_e, q) => {
+handle('lyrics:get', async (_e, q) => {
   const rawTitle = cleanTitle(q.title);
   let title = rawTitle;
   let artist = cleanArtist(q.artist);

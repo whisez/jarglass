@@ -103,13 +103,15 @@ const LOADERS = {
 })();
 
 const SHORTCUTS = [
-  ['Ctrl+O', 'JAR aç'], ['Ctrl+F', 'Açık ekranda ara'], ['Ctrl+Shift+F', 'Tüm kaynaklarda ara'],
-  ['Ctrl+P', 'Dosya adıyla bul'], ['Ctrl+W', 'Açık dosyayı kapat'], ['Esc', 'Kapat / iptal et'],
+  ['Ctrl+O', 'JAR aç'], ['Ctrl+P', 'Dosya adıyla bul'], ['Ctrl+Shift+F', 'Tüm kaynaklarda ara'], ['Ctrl+F', 'Açık ekranda ara'],
+  ['F12 / Ctrl+tık', 'Tanıma git'], ['Shift+F12', 'Kullanımlarını bul'], ['Alt+← / Alt+→', 'Geri / ileri'],
+  ['Ctrl+B', 'Kaynak ve bytecode yan yana'], ['Ctrl+Tab', 'Sonraki sekme'], ['Ctrl+W', 'Sekmeyi kapat'], ['Esc', 'Kapat / iptal et'],
 ];
 const currentView = () => $('.nav-btn.active').dataset.view;
 let escArmed = 0;
 
 function onKey(e) {
+  if (explorerKey(e)) { e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey && !e.altKey) {
     if (k === 'o') { e.preventDefault(); pickJars(); }
@@ -125,8 +127,10 @@ function onKey(e) {
   if (e.key !== 'Escape') return;
   // en üstteki katmandan başlayarak yalnız birini kapat
   if ($('#bcOverlay').classList.contains('show')) { closeBytecode(); return; }
+  if ($('#diffOverlay').classList.contains('show')) { closeDiffClass(); return; }
   if (!$('#themePop').hidden) { $('#themePop').hidden = true; $('#btnTheme').focus(); return; }
   if (currentView() === 'browser' && !$('#findBar').hidden) { closeFind(); return; }
+  if (currentView() === 'browser' && !$('#panel').hidden) { closePanel(); return; }
   if (document.activeElement === $('#treeSearch') && $('#treeSearch').value) { $('#treeSearch').value = ''; runSearch(); return; }
   if (document.activeElement === $('#invSearch') && $('#invSearch').value) { $('#invSearch').value = ''; renderInventoryTable(); return; }
   if (state.running && !state.cancelRequested) {
@@ -235,6 +239,14 @@ function bindHome() {
   $('#btnCancel').addEventListener('click', cancelRun);
 }
 
+async function renderRecents() {
+  const list = (await jg.getHistory()).filter((h) => h.exists).slice(0, 4);
+  const host = $('#recents');
+  host.hidden = !list.length;
+  host.innerHTML = `<h2>Son projeler</h2><div class="recent-row">${list.map((h, i) => `<button class="recent glass" data-i="${i}" title="${esc(h.output)}"><span class="q-icon">${h.icon ? `<img src="${h.icon}" alt="">` : icon('cube')}</span><span class="cell"><b>${esc(h.name)}</b><small>${fmtNum(h.decompiled)} dosya · ${new Date(h.date).toLocaleDateString('tr-TR')}</small></span></button>`).join('')}</div>`;
+  $$('.recent', host).forEach((b) => b.addEventListener('click', () => openBrowser(list[b.dataset.i].output, list[b.dataset.i].name)));
+}
+
 function setHome(which) {
   for (const id of ['homeEmpty', 'homeSingle', 'homeQueue', 'homeRun', 'homeDone', 'homeReport', 'homeProtect']) $('#' + id).classList.toggle('hidden', id !== which);
   setScene({ home: which });
@@ -248,7 +260,7 @@ function showHomeState() {
     setHome('homeDone');
     return;
   }
-  if (!q.length) { setHome('homeEmpty'); $('#titleStatus').textContent = ''; return; }
+  if (!q.length) { setHome('homeEmpty'); $('#titleStatus').textContent = ''; renderRecents(); return; }
   if (q.length === 1 && q[0].status !== 'done') { renderSingle(q[0]); setHome('homeSingle'); return; }
   if (q.length === 1 && q[0].status === 'done') { renderDone(); setHome('homeDone'); return; }
   renderQueue();
@@ -283,7 +295,8 @@ function renderSingle(item) {
   }
   if (item.status === 'error') {
     const ex = explainError(item.error);
-    card.innerHTML = `<div class="mod-icon">${icon('alert', 'c-err')}</div><div class="mod-main"><div class="mod-title"><h2>${esc(ex.title)}</h2><span class="badge err">Hata</span></div><div class="mod-desc">${esc(ex.fix)}</div><div class="mod-meta"><span>${icon('file')}${esc(item.name)}</span><span>${esc(ex.detail)}</span></div></div>`;
+    card.innerHTML = `<div class="mod-icon">${icon('alert', 'c-err')}</div><div class="mod-main"><div class="mod-title"><h2>${esc(ex.title)}</h2><span class="badge err">Hata</span></div><div class="mod-desc">${esc(ex.fix)}</div><div class="mod-meta"><span>${icon('file')}${esc(item.name)}</span><span>${esc(ex.detail)}</span></div>${item.partial ? `<div class="btn-row start"><button class="btn sm" id="btnPartial">${icon('code')}Yazılabilen kaynakları aç</button></div>` : ''}</div>`;
+    if (item.partial) $('#btnPartial').addEventListener('click', () => openBrowser(item.partial, item.name));
     $('#statsPanel').innerHTML = '';
     $('#optionsPanel').innerHTML = '';
     $('#btnStart').disabled = true;
@@ -479,6 +492,11 @@ async function startRun() {
   clearInterval(runTicker);
   $('#titleStatus').textContent = '';
   setNavDot(false);
+  if (state.cancelRequested) {
+    // iptal hata değildir: JAR yeniden başlatılabilir durumda kalır
+    for (const q of state.queue) if (q.status === 'cancelled' && q.analysis) { q.status = 'ready'; q.error = null; }
+    toast('İptal edildi', 'info', 3500, 'Yarım kalan çıktı silindi.');
+  }
   const hasDone = state.queue.some((q) => q.status === 'done');
   const hasError = items.some((q) => q.status === 'error');
   setScene({ mode: hasError ? 'error' : hasDone && !state.cancelRequested ? 'done' : 'idle' }, 3500);
@@ -517,6 +535,8 @@ function runItem(item, index, count) {
     renderStages();
     $('#log').innerHTML = '';
     $('#runCurrent').textContent = '';
+    $('#runCounts').innerHTML = '';
+    $('#btnCancel').disabled = false;
     setScene({ mode: 'run', progress: 0 });
     setRing(0, 'başlıyor');
     $('#runQueueInfo').textContent = count > 1 ? `${index + 1} / ${count} JAR` : '';
@@ -527,7 +547,8 @@ function runItem(item, index, count) {
       if (!r || r.jobId !== jobId) return resolve();
       if (item.status === 'running') {
         item.status = state.cancelRequested ? 'cancelled' : 'error';
-        if (!item.error) item.error = state.cancelRequested ? 'İptal edildi' : 'Motor beklenmedik şekilde kapandı (kod ' + code + ')';
+        if (state.cancelRequested) item.error = 'İptal edildi';
+        else if (!item.error) item.error = 'Motor beklenmedik şekilde kapandı (kod ' + code + ')';
         if (!state.cancelRequested) toastError(item.error);
       }
       resolve();
@@ -600,12 +621,27 @@ function tickRun() {
 }
 
 function ringLabel(r) {
-  if (r.stage === 'decompile' && r.frac > 0.03) {
-    const el = Date.now() - r.stageStarted;
-    return 'kalan ~' + fmtDur((el / r.frac) * (1 - r.frac)).replace(/\.\d sn/, ' sn');
-  }
-  return fmtDur(Date.now() - r.startedAt).replace(/\.\d sn/, ' sn');
+  const whole = (ms) => fmtDur(ms).replace(/[.,]\d sn/, ' sn');
+  const spent = 'geçen ' + whole(Date.now() - r.startedAt);
+  // yalnız ölçülebilen aşama için ve yeterli örnek varken tahmin verilir; son saniyelerde tahmin yanıltır
+  const now = Date.now();
+  // inceleme bitip yazma başlayınca hız değişir: tahmin yalnız yazılan dosyalardan yapılır
+  if (r.stage !== 'decompile' || !r.files || !r.filesTotal) return spent;
+  const s = (r.samples ||= []);
+  if (!s.length || now - s[s.length - 1][0] > 400) s.push([now, r.files]);
+  while (s.length > 2 && now - s[0][0] > 20000) s.shift();
+  const [t0, n0] = s[0];
+  if (now - t0 < 2500 || r.files - n0 < 5) return spent;
+  const left = ((now - t0) / (r.files - n0)) * (r.filesTotal - r.files);
+  return left < 3000 ? spent : `${spent} · kaynak yazımı ~${whole(left)}`;
 }
+
+function renderCounts(r) {
+  if (!r.filesTotal) return;
+  const left = Math.max(0, r.filesTotal - r.files);
+  $('#runCounts').innerHTML = `<span class="chip"><b>${fmtNum(r.files)}</b> yazıldı</span><span class="chip"><b>${fmtNum(left)}</b> kaldı</span>`;
+}
+
 function onEngineEvent(jobId, ev) {
   const r = state.running;
   if (!r || r.jobId !== jobId) return;
@@ -635,7 +671,12 @@ function onEngineEvent(jobId, ev) {
       if (ev.stage !== r.stage) break;
       r.lastProgressAt = Date.now();
       r.frac = ev.total ? Math.min(1, ev.done / ev.total) : 0;
-      if (ev.stage === 'decompile') r.sub = `%${Math.floor(r.frac * 100)}`;
+      if (ev.stage === 'decompile') {
+        r.sub = ev.files > 0 ? `${fmtNum(ev.files)} / ${fmtNum(ev.filesTotal)} dosya` : `%${Math.floor(r.frac * 100)} · sınıflar inceleniyor`;
+        r.files = ev.files;
+        r.filesTotal = ev.filesTotal;
+        renderCounts(r);
+      }
       else if (ev.stage === 'read') r.sub = `${fmtNum(ev.done)} / ${fmtNum(ev.total)} girdi`;
       else if (ev.stage === 'remap') r.sub = `${fmtNum(ev.done)} / ${fmtNum(ev.total)}`;
       else if (ev.stage === 'fallback' && ev.current) r.sub = ev.current;
@@ -658,6 +699,10 @@ function onEngineEvent(jobId, ev) {
       r.item.error = ev.msg;
       addLog('err', 'HATA: ' + ev.msg);
       toastError(ev.msg);
+      break;
+    case 'partial':
+      r.item.partial = ev.output;
+      addLog('warn', 'O ana kadar yazılan kaynaklar duruyor: ' + ev.output);
       break;
     case 'exit':
       if (ev.stderr && r.item.status === 'running' && !state.cancelRequested) addLog('err', ev.stderr.split('\n').slice(-6).join('\n'));
@@ -701,7 +746,9 @@ async function cancelRun() {
   const r = state.running;
   if (!r) return;
   state.cancelRequested = true;
+  $('#btnCancel').disabled = true;
   addLog('warn', 'İptal ediliyor…');
+  $('#runStageLabel').textContent = 'İptal ediliyor, yarım dosyalar siliniyor…';
   await jg.cancel(r.jobId);
 }
 
@@ -809,9 +856,7 @@ function renderDone() {
   $$('.unit-row', host).forEach((row) => row.addEventListener('click', async () => {
     if (row.dataset.root) { openBrowser(row.dataset.root, row.dataset.title); return; }
     await openBrowser(ev.output, title);
-    const rel = row.dataset.src.slice(ev.output.length + 1).split(/[\\/]/);
-    const node = await expandPath(rel);
-    if (node) node.scrollIntoView({ block: 'center' });
+    revealInTree(row.dataset.src.slice(ev.output.length + 1).split(/[\\/]/).join('/'), true);
   }));
 }
 
@@ -1097,251 +1142,6 @@ function openProtectView(item) {
     $('#protReveal').addEventListener('click', () => jg.show(result.output));
   });
   setHome('homeProtect');
-}
-
-// ======================================================================== browser
-
-const B = { root: null, title: '', files: null, current: null, text: '', view: null };
-
-function bindBrowser() {
-  let t = 0;
-  $('#treeSearch').addEventListener('input', () => { clearTimeout(t); t = setTimeout(runSearch, S.content ? 260 : 110); });
-  $('#treeSearch').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { const first = $('#tree .res-item'); if (first) first.click(); }
-  });
-  $('#btnCopy').addEventListener('click', async () => {
-    if (!B.text) return;
-    await navigator.clipboard.writeText(B.text);
-    toast('Kopyalandı');
-  });
-  $('#btnReveal').addEventListener('click', () => { if (B.current) jg.show(B.current); else if (B.root) jg.open(B.root); });
-  $('#btnVscode').addEventListener('click', async () => { if (B.root && !(await jg.vscode(B.root))) toast('VS Code bulunamadı', 'err'); });
-}
-
-async function openBrowser(root, title) {
-  await jg.allow(root);
-  B.root = root;
-  B.title = title || basename(root);
-  B.files = null;
-  setSearchMode(false);
-  closeFile();
-  $('#treeTitle').textContent = B.title;
-  $('#treeTitle').title = root;
-  $('#treeSearch').value = '';
-  go('browser');
-  const tree = $('#tree');
-  tree.innerHTML = '';
-  await renderDir(tree, root, 0, true);
-  // expand src/main/java down to the first interesting package
-  const javaNode = await expandPath(['src', 'main', 'java']);
-  if (javaNode) javaNode.scrollIntoView({ block: 'nearest' });
-}
-
-function closeFile() {
-  B.current = null;
-  B.text = '';
-  B.view = null;
-  closeFind();
-  $$('#tree .node.sel').forEach((n) => n.classList.remove('sel'));
-  $('#crumbs').innerHTML = '<span class="muted">Bir dosya seç</span>';
-  $('#codeMeta').textContent = '';
-  $('#code').onscroll = null;
-  $('#code').innerHTML = `<div class="code-placeholder">${icon('filecode')}<span>Soldan bir dosya seç</span></div>`;
-  syncFileButtons();
-}
-function syncFileButtons() {
-  for (const id of ['btnFind', 'btnCopy']) $('#' + id).disabled = !B.text;
-  $('#btnCloseFile').disabled = !B.current;
-}
-
-async function listCompact(dir) {
-  const entries = await jg.list(dir);
-  const javaish = /[\\/]java\d*$|[\\/]java\d*[\\/]/.test(dir);
-  const out = [];
-  for (const e of entries) {
-    if (!e.dir) { out.push(e); continue; }
-    let label = e.name;
-    let p = e.path;
-    if (javaish) {
-      // collapse single-child package chains: com.example.mod
-      for (let guard = 0; guard < 12; guard++) {
-        const sub = await jg.list(p);
-        if (sub.length === 1 && sub[0].dir) { label += '.' + sub[0].name; p = sub[0].path; } else break;
-      }
-    }
-    out.push({ ...e, label, path: p });
-  }
-  return out;
-}
-
-function fileIcon(name) {
-  if (/\.(java|kt)$/i.test(name)) return icon('filecode', 'ic java');
-  if (/\.(png|jpe?g|gif|webp|ico|bmp)$/i.test(name)) return icon('image', 'ic');
-  if (/\.(jar|zip)$/i.test(name)) return icon('zip', 'ic');
-  if (/\.md$/i.test(name)) return icon('report', 'ic');
-  return icon('file', 'ic');
-}
-
-async function renderDir(container, dir, depth, isRoot) {
-  const entries = await listCompact(dir);
-  let frag = document.createDocumentFragment();
-  let n = 0;
-  for (const e of entries) {
-    if (++n % 400 === 0) {
-      // thousands of files: hand the frame back to the browser between batches
-      container.appendChild(frag);
-      frag = document.createDocumentFragment();
-      await new Promise((r) => requestAnimationFrame(r));
-    }
-    const row = document.createElement('div');
-    row.className = 'node';
-    row.style.paddingLeft = 6 + depth * 14 + 'px';
-    row.dataset.path = e.path;
-    if (e.dir) {
-      const isPkg = (e.label || e.name).includes('.');
-      row.innerHTML = `${icon('chevron', 'tw')}${icon('folder', 'ic')}<span class="nm ${isPkg ? 'pk' : ''}">${esc(e.label || e.name)}</span>`;
-      const kids = document.createElement('div');
-      kids.hidden = true;
-      row.addEventListener('click', async () => {
-        const open = !row.classList.contains('open');
-        row.classList.toggle('open', open);
-        if (open && !kids.dataset.loaded) { kids.dataset.loaded = '1'; await renderDir(kids, e.path, depth + 1); }
-        kids.hidden = !open;
-      });
-      row._kids = kids;
-      frag.appendChild(row);
-      frag.appendChild(kids);
-    } else {
-      row.innerHTML = `<span style="width:14px"></span>${fileIcon(e.name)}<span class="nm">${esc(e.name)}</span>`;
-      row.addEventListener('click', () => openFile(e.path));
-      frag.appendChild(row);
-    }
-  }
-  container.appendChild(frag);
-  if (isRoot && !entries.length) container.innerHTML = '<div class="tree-msg">Klasör boş ya da erişilemiyor</div>';
-}
-
-async function expandPath(segments) {
-  let container = $('#tree');
-  let node = null;
-  let cur = B.root;
-  for (const seg of segments) {
-    cur = cur + sep(cur) + seg;
-    node = $$(':scope > .node', container).find((n) => n.dataset.path === cur || n.dataset.path.startsWith(cur + sep(cur)));
-    if (!node) return null;
-    if (!node.classList.contains('open')) await new Promise((res) => { node.click(); setTimeout(res, 0); });
-    await waitLoaded(node._kids);
-    container = node._kids;
-    cur = node.dataset.path;
-  }
-  return node;
-}
-
-function waitLoaded(kids) {
-  return new Promise((res) => {
-    const check = () => (kids && kids.dataset.loaded && kids.childElementCount ? res() : setTimeout(check, 30));
-    setTimeout(check, 0);
-    setTimeout(res, 2500);
-  });
-}
-
-async function runSearch() {
-  const q = $('#treeSearch').value.trim().toLowerCase();
-  const tree = $('#tree');
-  if (!B.root) return;
-  if (S.content && q) { await runContentSearch($('#treeSearch').value.trim()); return; }
-  if (!q) { tree.innerHTML = ''; await renderDir(tree, B.root, 0, true); await expandPath(['src', 'main', 'java']); return; }
-  if (!B.files) B.files = await jg.walk(B.root);
-  const scored = [];
-  for (const f of B.files) {
-    const name = f.slice(f.lastIndexOf('/') + 1).toLowerCase();
-    let score = -1;
-    if (name.startsWith(q)) score = 3;
-    else if (name.includes(q)) score = 2;
-    else if (f.toLowerCase().includes(q)) score = 1;
-    if (score > 0) scored.push([score, f]);
-    if (scored.length > 4000) break;
-  }
-  scored.sort((a, b) => b[0] - a[0] || a[1].length - b[1].length);
-  const hl = (s) => { const i = s.toLowerCase().indexOf(q); return i < 0 ? esc(s) : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + q.length)) + '</mark>' + esc(s.slice(i + q.length)); };
-  tree.innerHTML = scored.slice(0, 300).map(([, f]) => {
-    const name = f.slice(f.lastIndexOf('/') + 1);
-    return `<div class="res-item" data-f="${esc(f)}"><b>${hl(name)}</b><span>${esc(f)}</span></div>`;
-  }).join('') || '<div class="tree-msg">Sonuç yok</div>';
-  $$('.res-item', tree).forEach((el) => el.addEventListener('click', () => openFile(B.root + sep(B.root) + el.dataset.f.split('/').join(sep(B.root)))));
-}
-
-async function openFile(file, line = 0) {
-  $$('#tree .node.sel').forEach((n) => n.classList.remove('sel'));
-  const node = $$('#tree .node').find((n) => n.dataset.path === file);
-  if (node) node.classList.add('sel');
-  B.current = file;
-  B.view = null;
-  const rel = file.startsWith(B.root) ? file.slice(B.root.length + 1) : basename(file);
-  const parts = rel.split(/[\\/]/);
-  // compact java packages in crumbs
-  const srcIdx = parts.findIndex((p, i) => /^java\d*$/.test(p) && parts[i - 1] === 'main');
-  let crumbs;
-  if (srcIdx >= 0 && parts.length - srcIdx > 2) {
-    crumbs = [...parts.slice(0, srcIdx + 1), parts.slice(srcIdx + 1, -1).join('.'), parts[parts.length - 1]];
-  } else crumbs = parts;
-  $('#crumbs').innerHTML = crumbs.map((c, i) => (i === crumbs.length - 1 ? `<b>${esc(c)}</b>` : `<span>${esc(c)}</span>${icon('chevron')}`)).join('');
-  const code = $('#code');
-  code.onscroll = null;
-  code.innerHTML = '<div class="code-placeholder"><div class="spinner"></div></div>';
-  const res = await jg.read(file);
-  if (B.current !== file) return;
-  B.text = res.text || '';
-  syncFileButtons();
-  if (res.image) {
-    code.innerHTML = `<div class="img-view"><img src="${res.image}" alt=""></div>`;
-    $('#codeMeta').textContent = fmtSize(res.size);
-    return;
-  }
-  if (res.error || res.binary) {
-    code.innerHTML = `<div class="code-placeholder">${icon(res.binary ? 'file' : 'alert')}<span>${esc(res.binary ? 'İkili dosya — önizleme yok' : res.error)}</span></div>`;
-    $('#codeMeta').textContent = res.size ? fmtSize(res.size) : '';
-    return;
-  }
-  const big = res.text.length > 1_500_000;
-  const lines = big ? res.text.replace(/\r\n?/g, '\n').split('\n').map((l) => esc(l)) : Syntax.render(res.text, file);
-  $('#codeMeta').textContent = `${fmtNum(lines.length)} satır · ${fmtSize(res.size)}${big ? ' · renklendirme kapalı' : ''}`;
-  let maxLen = 0;
-  for (const raw of res.text.split('\n')) if (raw.length > maxLen) maxLen = raw.length;
-  renderCode(lines, Math.min(maxLen, 2000));
-  if (line) B.view.goTo(line);
-  if (!$('#findBar').hidden) runFind();
-}
-
-/* Only the visible lines are in the DOM, so files with 100k lines open instantly. */
-const LINE_H = 21;
-function renderCode(lines, maxLen) {
-  const code = $('#code');
-  const gutter = String(lines.length).length + 1;
-  code.innerHTML = `<div class="vsizer" style="height:${lines.length * LINE_H + 40}px;width:calc(${maxLen}ch + ${gutter}ch + 90px)"><div class="vwin"></div></div>`;
-  const win = $('.vwin', code);
-  let last = -1;
-  let at = 0;
-  const draw = () => {
-    const first = Math.max(0, Math.floor(code.scrollTop / LINE_H) - 40);
-    if (first === last && win.childElementCount) return;
-    last = first;
-    const end = Math.min(lines.length, first + Math.ceil(code.clientHeight / LINE_H) + 80);
-    let html = '';
-    for (let j = first; j < end; j++) html += `<div class="l${j + 1 === at ? ' at' : ''}"><i style="width:${gutter}ch">${j + 1}</i><s>${lines[j] || ' '}</s></div>`;
-    win.style.transform = `translateY(${first * LINE_H + 10}px)`;
-    win.innerHTML = html;
-    paintFind(win, first);
-  };
-  let raf = 0;
-  code.onscroll = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); };
-  code.scrollTop = 0;
-  code.scrollLeft = 0;
-  B.view = {
-    redraw() { last = -1; draw(); },
-    goTo(n) { at = n; code.scrollTop = Math.max(0, (n - 1) * LINE_H - code.clientHeight / 3); this.redraw(); },
-  };
-  draw();
 }
 
 // ======================================================================== history

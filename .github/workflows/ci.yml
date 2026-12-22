@@ -29,3 +29,6 @@ jobs:
 
       - name: Run engine test suite (test-engine.mjs)
         run: npm run test:engine
+
+      - name: Run app test suite (code-index.test.cjs)
+        run: npm run test:app
