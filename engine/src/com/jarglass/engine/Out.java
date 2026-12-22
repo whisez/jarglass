@@ -18,6 +18,8 @@ public final class Out {
     public static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final PrintStream OUT = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
     private static long lastProgress;
+    private static volatile long events;
+    private static volatile String stage = "başlangıç";
 
     static {
         System.setOut(System.err);
@@ -29,7 +31,12 @@ public final class Out {
         // forces static init (stdout redirect)
     }
 
+    /** How many events were sent: as long as this grows the engine is alive. */
+    static long events() { return events; }
+    static String currentStage() { return stage; }
+
     public static synchronized void emit(String type, Map<String, Object> data) {
+        events++;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", type);
         if (data != null) m.putAll(data);
@@ -55,6 +62,7 @@ public final class Out {
     public static void ok(String msg) { log("ok", msg); }
 
     public static void stage(String id, String label) {
+        stage = label;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", id);
         m.put("label", label);

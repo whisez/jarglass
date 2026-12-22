@@ -22,15 +22,35 @@ public final class Main {
     private static void watchParent() {
         Long pid = Long.getLong("jarglass.parent");
         if (pid == null) return;
+        // the handle also knows when the process was started, so another process that gets the same number later is not mistaken for it
+        ProcessHandle parent = ProcessHandle.of(pid).orElse(null);
         Thread t = new Thread(() -> {
-            while (ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)) {
-                try { Thread.sleep(1500); } catch (InterruptedException e) { return; }
+            while (parent != null && parent.isAlive()) {
+                try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
             }
-            ProcessHandle.current().descendants().forEach(ProcessHandle::destroyForcibly);
+            killChildren();
             Runtime.getRuntime().halt(4);
         }, "parent-watch");
         t.setDaemon(true);
         t.start();
+    }
+
+    static void killChildren() {
+        ProcessHandle.current().descendants().forEach(ProcessHandle::destroyForcibly);
+    }
+
+    /** Windows hands arguments over in the system code page, which cannot hold every file name: those come encoded. */
+    static String argument(String a) {
+        return a.startsWith("b64:") ? new String(Base64.getDecoder().decode(a.substring(4)), StandardCharsets.UTF_8) : a;
+    }
+
+    /** The message of an error in words the user can act on. */
+    static String explain(Throwable t) {
+        if (t instanceof StackOverflowError) return "Kod işlenemeyecek kadar iç içe geçmiş (yığın taştı)";
+        if (t instanceof OutOfMemoryError) return "Bellek yetmedi (" + t.getMessage() + ")";
+        if (t instanceof java.nio.file.NoSuchFileException || t instanceof java.io.FileNotFoundException) return "Dosya bulunamadı: " + t.getMessage();
+        if (t instanceof java.nio.file.AccessDeniedException) return "Erişim engellendi: " + t.getMessage();
+        return t.getMessage() != null ? t.getMessage() : t.toString();
     }
 
     public static void main(String[] args) {
@@ -38,6 +58,7 @@ public final class Main {
         java.util.Locale.setDefault(java.util.Locale.ROOT);
         Out.init();
         watchParent();
+        for (int i = 0; i < args.length; i++) args[i] = argument(args[i]);
         if (args.length < 1) {
             System.err.println("usage: analyze <jar> | inventory <jar> | decompile <base64 json> | versions <cacheDir>");
             System.exit(2);
@@ -136,8 +157,10 @@ public final class Main {
                 case "decompile" -> {
                     String json = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
                     DecompileJob.Config cfg = Out.GSON.fromJson(json, DecompileJob.Config.class);
+                    Watchdog.guardProcess(Thread.currentThread(), 15 * 60_000L);
                     new DecompileJob(cfg).run();
                 }
+                case "legacy-vineflower" -> LegacyVineflower.child(args); // only started by the engine itself
                 case "protect" -> {
                     String json = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
                     JarProtector.Config cfg = Out.GSON.fromJson(json, JarProtector.Config.class);
@@ -180,7 +203,7 @@ public final class Main {
             }
         } catch (Throwable t) {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("msg", t.getMessage() != null ? t.getMessage() : t.toString());
+            m.put("msg", explain(t));
             m.put("detail", t.toString());
             Out.emit("error", m);
             t.printStackTrace();

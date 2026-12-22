@@ -1,13 +1,16 @@
 package com.jarglass.engine;
 
-import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
 
 /**
  * A forgiving ZIP reader for archives that protectors deliberately corrupt so that java.util.zip refuses them
@@ -16,110 +19,154 @@ import java.util.zip.Inflater;
  * Sizes and offsets are taken from the central directory, names from the local header when they differ.
  */
 final class LenientZip {
-    private LenientZip() {}
+    private static final int LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50, DESCRIPTOR = 0x08074b50;
 
-    /** @param truncated the end of the file, where the table of contents belongs, is missing */
-    record Result(Map<String, byte[]> entries, boolean truncated) {}
+    private final byte[] b;
+    private final ByteBuffer buf;
+    private final JarContents into;
+    private final Set<String> only;
+    /** Entries the table of contents names but that could not be read from where it points. */
+    private final Set<String> failed = new HashSet<>();
 
-    static Result read(byte[] b) throws IOException {
-        long[] room = {JarContents.MAX_TOTAL};
-        ByteBuffer buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+    private LenientZip(byte[] b, JarContents into, Set<String> only) {
+        this.b = b;
+        this.buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+        this.into = into;
+        this.only = only;
+    }
+
+    /**
+     * @param only entry names to read, or null for all of them
+     * @return true when the end of the file, where the table of contents belongs, is missing
+     */
+    static boolean read(byte[] b, JarContents into, Set<String> only) {
+        return new LenientZip(b, into, only).run();
+    }
+
+    private boolean run() {
         int eocd = -1;
         for (int i = b.length - 22; i >= Math.max(0, b.length - 65_557); i--) {
-            if (buf.getInt(i) == 0x06054b50) { eocd = i; break; }
+            if (buf.getInt(i) == END) { eocd = i; break; }
         }
-        Map<String, byte[]> out = new LinkedHashMap<>();
-        if (eocd >= 0) {
-            int count = buf.getShort(eocd + 10) & 0xffff;
-            long cdOff = buf.getInt(eocd + 16) & 0xffffffffL;
-            int p = (int) cdOff;
-            for (int n = 0; n < count && p + 46 <= b.length && buf.getInt(p) == 0x02014b50; n++) {
-                int method = buf.getShort(p + 10) & 0xffff;
-                long csize = buf.getInt(p + 20) & 0xffffffffL;
-                long usize = buf.getInt(p + 24) & 0xffffffffL;
-                int nameLen = buf.getShort(p + 28) & 0xffff;
-                int extraLen = buf.getShort(p + 30) & 0xffff;
-                int commentLen = buf.getShort(p + 32) & 0xffff;
-                long local = buf.getInt(p + 42) & 0xffffffffL;
-                String name = new String(b, p + 46, Math.min(nameLen, b.length - p - 46), StandardCharsets.UTF_8);
-                // tolerate lying header sizes: the next record must start with a central directory signature
-                int next = p + 46 + nameLen + extraLen + commentLen;
-                if (next + 4 <= b.length && buf.getInt(next) != 0x02014b50 && n + 1 < count) {
-                    int scan = b.length - 4;
-                    for (int s = p + 46 + nameLen; s < Math.min(b.length - 4, p + 46 + nameLen + 70_000); s++)
-                        if (buf.getInt(s) == 0x02014b50 || buf.getInt(s) == 0x06054b50) { scan = s; break; }
-                    next = scan;
-                }
-                p = next;
-                byte[] data = entry(b, buf, (int) local, method, csize, usize, room);
-                put(out, name, data);
-            }
+        boolean table = eocd >= 0 && readTable(eocd);
+        if (!table) scanLocalHeaders(only);
+        else if (!failed.isEmpty()) {
+            Set<String> wanted = new HashSet<>(failed);
+            scanLocalHeaders(wanted);
         }
-        if (out.isEmpty()) scanLocalHeaders(b, buf, out, room);
-        if (out.isEmpty()) throw new IOException("ZIP yapısı okunamadı");
-        return new Result(out, eocd < 0);
+        for (String n : failed) into.note("Okunamayan girdi atlandı: " + JarContents.shortName(n));
+        return eocd < 0;
     }
 
-    private static byte[] entry(byte[] b, ByteBuffer buf, int local, int method, long csize, long usize, long[] room) {
-        if (local < 0 || local + 30 > b.length || buf.getInt(local) != 0x04034b50) return null;
+    private boolean at(long p, int signature) {
+        return p >= 0 && p + 4 <= b.length && buf.getInt((int) p) == signature;
+    }
+
+    private boolean readTable(int eocd) {
+        long p = buf.getInt(eocd + 16) & 0xffffffffL;
+        if (!at(p, CENTRAL)) p = eocd - (buf.getInt(eocd + 12) & 0xffffffffL); // something was put in front of the archive
+        boolean any = false;
+        // the number of entries in the end record may be a lie, so the signatures decide
+        while (at(p, CENTRAL) && p + 46 <= b.length && !into.full()) {
+            int c = (int) p;
+            int method = buf.getShort(c + 10) & 0xffff;
+            long csize = buf.getInt(c + 20) & 0xffffffffL, usize = buf.getInt(c + 24) & 0xffffffffL;
+            int nameLen = buf.getShort(c + 28) & 0xffff, extraLen = buf.getShort(c + 30) & 0xffff, commentLen = buf.getShort(c + 32) & 0xffff;
+            long local = buf.getInt(c + 42) & 0xffffffffL;
+            String name = new String(b, c + 46, Math.min(nameLen, b.length - c - 46), StandardCharsets.UTF_8);
+            // tolerate lying header sizes: the next record must start with a signature
+            long next = p + 46 + nameLen + extraLen + commentLen;
+            if (!at(next, CENTRAL) && next != eocd) {
+                long end = Math.min(b.length - 4L, p + 46 + nameLen + 70_000);
+                for (long s = p + 46 + nameLen; s <= end; s++) if (at(s, CENTRAL) || at(s, END)) { next = s; break; }
+            }
+            p = next;
+            any = true;
+            if (only != null && !only.contains(name)) continue;
+            try {
+                read(name, (int) Math.min(local, Integer.MAX_VALUE), method, csize, usize);
+            } catch (JarContents.TooBig big) {
+                into.skipped(name, big);
+            } catch (IOException | RuntimeException e) {
+                failed.add(name);
+            }
+        }
+        return any;
+    }
+
+    private void read(String name, int local, int method, long csize, long usize) throws IOException {
+        if (!at(local, LOCAL) || local + 30 > b.length) throw new IOException("yerel başlık yok");
         int start = local + 30 + (buf.getShort(local + 26) & 0xffff) + (buf.getShort(local + 28) & 0xffff);
-        if (start > b.length) return null;
+        if (start > b.length) throw new EOFException();
         int len = (int) Math.min(csize, b.length - start);
-        try {
-            if (method == 0) return java.util.Arrays.copyOfRange(b, start, start + len);
-            return inflate(b, start, csize > 0 ? len : b.length - start, usize, room);
-        } catch (Exception e) {
-            return null;
-        }
+        if (method == 0) put(name, into.bounded(new ByteArrayInputStream(b, start, len), len));
+        else inflate(name, start, csize > 0 ? len : b.length - start);
     }
 
-    private static byte[] inflate(byte[] b, int off, int len, long expected, long[] room) throws Exception {
+    /** @return number of compressed bytes the stream took */
+    private long inflate(String name, int off, int len) throws IOException {
         Inflater inf = new Inflater(true);
-        inf.setInput(b, off, len);
-        ByteArrayOutputStream out = new ByteArrayOutputStream(expected > 0 && expected < 64_000_000 ? (int) expected : 8192);
-        byte[] tmp = new byte[16384];
-        try {
-            while (!inf.finished()) {
-                int n = inf.inflate(tmp);
-                if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break;
-                out.write(tmp, 0, n);
-                if ((room[0] -= n) < 0 || out.size() > JarContents.MAX_ENTRY) throw new IOException("açılınca sınırı aşıyor");
+        InputStream in = new InflaterInputStream(new ByteArrayInputStream(b, off, len), inf, 8192) {
+            @Override public int read(byte[] d, int o, int l) throws IOException {
+                try {
+                    return super.read(d, o, l);
+                } catch (EOFException cut) { // the file ends in the middle of this entry: what is there may still help
+                    if (inf.getBytesWritten() == 0) throw cut;
+                    into.note("Yarım girdi: " + JarContents.shortName(name));
+                    return -1;
+                }
             }
+        };
+        try {
+            byte[] data = into.bounded(in, -1);
+            put(name, data);
+            return inf.getBytesRead();
         } finally {
             inf.end();
         }
-        return out.toByteArray();
     }
 
     /** Last resort: walk local headers and inflate each stream until it ends (sizes may be zero). */
-    private static void scanLocalHeaders(byte[] b, ByteBuffer buf, Map<String, byte[]> out, long[] room) {
-        for (int i = 0; i + 30 <= b.length; i++) {
-            if (buf.getInt(i) != 0x04034b50) continue;
+    private void scanLocalHeaders(Set<String> wanted) {
+        for (int i = 0; i + 30 <= b.length && !into.full(); i++) {
+            if (buf.getInt(i) != LOCAL) continue;
             int method = buf.getShort(i + 8) & 0xffff;
+            long csize = buf.getInt(i + 18) & 0xffffffffL;
             int nameLen = buf.getShort(i + 26) & 0xffff, extraLen = buf.getShort(i + 28) & 0xffff;
-            if (i + 30 + nameLen > b.length) break;
+            long start = i + 30L + nameLen + extraLen;
+            if (start > b.length) continue;
             String name = new String(b, i + 30, nameLen, StandardCharsets.UTF_8);
-            int start = i + 30 + nameLen + extraLen;
+            if (wanted != null && !wanted.contains(name)) continue;
+            long end = start;
             try {
-                byte[] data = method == 8 ? inflate(b, start, b.length - start, 0, room)
-                        : java.util.Arrays.copyOfRange(b, start, Math.min(b.length, start + (int) (buf.getInt(i + 18) & 0xffffffffL)));
-                put(out, name, data);
-            } catch (Exception ignored) {}
+                if (method == 0) {
+                    end = Math.min(b.length, start + csize);
+                    if (csize == 0 && (buf.getShort(i + 6) & 8) != 0) while (end < b.length && !signature(end)) end++; // the size only follows the data
+                    put(name, into.bounded(new ByteArrayInputStream(b, (int) start, (int) (end - start)), end - start));
+                } else end = start + inflate(name, (int) start, (int) (b.length - start));
+                failed.remove(name);
+            } catch (JarContents.TooBig big) {
+                into.skipped(name, big);
+                failed.remove(name);
+                continue;
+            } catch (IOException | RuntimeException e) {
+                continue;
+            }
+            // Go on behind the data: a stored jar inside this one has headers of its own. A size that does not lead to
+            // the next record is a lie that would hide what follows.
+            if (end > i && (end == b.length || signature(end))) i = (int) end - 1;
         }
     }
 
-    private static void put(Map<String, byte[]> out, String name, byte[] data) {
-        if (data == null) return;
+    private boolean signature(long p) {
+        return at(p, LOCAL) || at(p, CENTRAL) || at(p, DESCRIPTOR) || at(p, END);
+    }
+
+    private void put(String name, byte[] data) {
         String n = name;
-        // "Foo.class/" — a file dressed up as a directory
-        if (n.endsWith("/") && data.length > 0) {
-            String stripped = n.replaceAll("/+$", "");
-            String last = stripped.substring(stripped.lastIndexOf('/') + 1);
-            if (!last.contains(".")) return; // a real directory with junk data ("META-INF/")
-            n = stripped;
+        if (n.endsWith("/")) {
+            if (data.length == 0 || (n = JarContents.disguised(n)) == null) return; // a real directory, maybe with junk data
         }
-        if (n.endsWith("/") || n.isEmpty()) return;
-        String norm = JarContents.usableName(n, data);
-        if (norm != null) out.putIfAbsent(norm, data);
+        if (!n.isEmpty()) into.put(n, data);
     }
 }
