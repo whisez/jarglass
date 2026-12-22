@@ -203,4 +203,28 @@ class BrokenArchiveTest {
         assertTrue(e.getMessage().contains("geçerli bir JAR/ZIP değil"), e.getMessage());
         assertThrows(IOException.class, () -> read(new byte[0]));
     }
+
+    private String refusal(byte[] b) { return assertThrows(IOException.class, () -> read(b)).getMessage(); }
+
+    @Test
+    void encryptedFile_isNotCalledBroken() {
+        for (int size : new int[]{4096, 70_000, 9 << 20}) {
+            byte[] b = new byte[size];
+            new java.util.Random(size).nextBytes(b);
+            assertTrue(refusal(b).contains("şifreli ya da bilinmeyen bir biçimde"), size + ": " + refusal(b));
+        }
+        byte[] half = new byte[200_000]; // indirme yarıda kalmış: sonu sıfır
+        new java.util.Random(1).nextBytes(half);
+        Arrays.fill(half, 90_000, half.length, (byte) 0);
+        assertTrue(refusal(half).contains("geçerli bir JAR/ZIP değil"), refusal(half));
+    }
+
+    @Test
+    void otherFormats_areNamed() {
+        byte[] b = new byte[50_000];
+        new java.util.Random(2).nextBytes(b);
+        System.arraycopy(new byte[]{'7', 'z', (byte) 0xBC, (byte) 0xAF, 0x27, 0x1C}, 0, b, 0, 6);
+        assertTrue(refusal(b).contains("7z arşivi"), refusal(b));
+        assertTrue(refusal("\n<!DOCTYPE html><html>404</html>".getBytes(StandardCharsets.UTF_8)).contains("web sayfası"));
+    }
 }

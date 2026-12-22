@@ -40,6 +40,8 @@ const ERROR_HELP = [
   [/boş bellek yok/i, 'Bilgisayarda boş bellek kalmadı', 'Diğer programları kapatıp yeniden dene ya da Ayarlar\'dan Java belleğini azalt.'],
   [/java çöktü/i, 'Java çöktü', 'Yeniden başlatıldı ama yine çöktü. Tekrarlarsa Ayarlar\'dan Java belleğini değiştirip dene.'],
   [/motor takıldı/i, 'İş ilerlemiyordu, durduruldu', 'Seçeneklerden koruma çözmeyi ya da "İç içe JAR\'lar"ı kapatıp yeniden dene.'],
+  [/şifreli ya da bilinmeyen bir biçimde/i, 'Dosya şifreli görünüyor', 'Bu bir JAR değil. JarGlass anahtarı olmadan açamaz; elinde şifresiz JAR varsa onu ekle.'],
+  [/bir jar değil: aslında/i, 'Bu dosya JAR değil', 'Uzantısı .jar olsa da içeriği başka türden. Arşivse önce aç, içindeki JAR\'ı ekle.'],
   [/geçerli bir jar|yapısı (?:okunamadı|bozuk)|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
   [/dosya bulunamadı|nosuchfile/i, 'Dosya artık yerinde değil', 'Taşınmış ya da silinmiş olabilir. Dosyayı yeniden seç.'],
   [/java bulunamadı|java başlatılamadı|java 17\+/i, 'Java çalıştırılamadı', 'JarGlass\'ı yeniden kur ya da Java 17 veya üstünü yükle.'],

@@ -219,7 +219,7 @@ public final class JarContents {
             room.keep = used;
             if (trouble != null) jc.note(name + ": arşiv beklenmedik şekilde bitti (" + trouble.getMessage() + ")");
         }
-        if (jc.entries.isEmpty()) throw new IOException(name + " geçerli bir JAR/ZIP değil ya da boş");
+        if (jc.entries.isEmpty()) throw new IOException(name + " " + NotAnArchive.describe(data));
         jc.closeNotes();
         return jc;
     }
