@@ -181,6 +181,15 @@ Sıradaki adım: onay sonrası Faz 4 (sağlamlık).
 - Temiz jar'larda (duz, gson, kotlin) hiçbir sınıf değişmiyor. 23 yeni birim testi.
 - Sınırlar: yalnız Radon VM çözülür. Şifreli kasa açılamaz, çünkü jar kodu çalıştırılmaz. korumali'de 3 sınıf hâlâ derlenmiyor. Reflection adımı yalnız üretilmiş örnekle denendi.
 
+## Faz 8: çıktı
+
+- Çıktı bir Gradle projesi: düz Java, Fabric, Forge, NeoForge. Sürümler mod dosyasından okunur; bilinmeyen boş kalır ve derleme açık bir mesajla durur.
+- Bağımlılık tespiti, import düzeni, kod biçimi, iç içe ve çok sürümlü jar desteği.
+- Düz Java projesi bütün olarak derlenir, hatalar rapora yazılır.
+- `rapor.html` (tek dosya, internetsiz, açık/koyu) ve `rapor.json` (şema sürümü 1). Sonuç ekranında "Raporu aç".
+- Gradle ile denendi: duz ve gson, birkaç satır elle düzeltilince derlendi. Fabric'te 20 dosyanın 17'si javac'ta hatasız.
+- Doğrulanamadı: Fabric'in tam Gradle derlemesi, Forge ve NeoForge derlemesi (indirme gerekir). Kotlin sınıfları Java olarak yazılır ve çoğu derlenmez.
+
 ## Paralel dallar
 
 Faz 4, 6, 7 ve 8 ayrı dallarda (`faz4`, `faz6`, `faz7`, `faz8`); `gelistirme` dalına henüz birleştirilmedi. Sonra Faz 9 (hız) ve Faz 10 (kapanış).

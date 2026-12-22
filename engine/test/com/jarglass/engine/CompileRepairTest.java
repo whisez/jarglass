@@ -100,6 +100,14 @@ class CompileRepairTest {
     }
 
     @Test
+    void aStoreFoldedIntoAnInitializer_isTakenApart() throws IOException {
+        CompileRepair.Report r = repair(cls("Object[] a = new String[1];\na[0] = 1;\nreturn a.length;"), cls("\nObject[] a = new String[]{1};\nreturn a.length;"), Map.of());
+        assertEquals(1, r.clean, shown());
+        assertEquals(0, r.different, shown());
+        assertTrue(shown().contains("a[0] = 1;"), shown());
+    }
+
+    @Test
     void ofTwoDonors_theOneThatMatchesTheOriginalIsTaken() throws IOException {
         Map<String, String> donors = new LinkedHashMap<>();
         donors.put("yanlış", cls("return o.toString().length();"));
