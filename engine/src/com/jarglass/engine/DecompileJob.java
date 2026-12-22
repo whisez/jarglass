@@ -1346,8 +1346,8 @@ public final class DecompileJob {
         int threads = cfg.threads > 0 ? cfg.threads : Math.max(1, Runtime.getRuntime().availableProcessors());
         long deadline = System.currentTimeMillis() + Math.min(cfg.repairMinutes * 60_000L, 40_000L + u.saved.size() * 60L);
         Map<String, CompileRepair.Donor> donors = new LinkedHashMap<>();
-        donors.put("CFR", (names, end) -> CfrFallback.decompileParallel(u.remappedJar, names, libs, threads, end));
-        donors.put("Procyon", (names, end) -> ProcyonFallback.decompile(u.remappedJar, names, libs, threads, end));
+        donors.put("CFR", (CompileRepair.Streaming) (names, end, wanted, sink) -> CfrFallback.stream(u.remappedJar, names, libs, threads, end, sink));
+        donors.put("Procyon", (CompileRepair.Streaming) (names, end, wanted, sink) -> ProcyonFallback.stream(u.remappedJar, names, libs, threads, end, wanted, sink));
         Path legacy = LegacyVineflower.locate();
         if (legacy != null) donors.put("Vineflower 1.10", (names, end) -> LegacyVineflower.decompile(legacy, u.remappedJar, names, libs,
                 tmp.resolve("legacy2-" + Integer.toHexString(System.identityHashCode(u))), threads, noLvt(u), end));

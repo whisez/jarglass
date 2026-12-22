@@ -87,6 +87,8 @@ public final class LegacyVineflower {
             }
             if (!late && p.exitValue() != 0)
                 Out.warn("Vineflower 1.10 yarıda kaldı (" + (p.exitValue() == 3 ? "bellek yetmedi" : "çıkış kodu " + p.exitValue()) + "), " + (out.isEmpty() ? "üretilen kaynak yok" : "yazdığı " + out.size() + " kaynak kullanılıyor"));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); // nobody waits for it any more
         } catch (Exception e) {
             Out.warn("Vineflower 1.10 çalıştırılamadı: " + e.getMessage());
         } finally {

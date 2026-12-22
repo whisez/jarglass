@@ -58,16 +58,12 @@ final class AstMethodSplicer {
     /** @param wanted which members of {@code base} to replace; a donor member that failed itself is never used */
     static MethodSplicer.Result trySplice(String base, String donor, String tag, java.util.function.Predicate<Member> wanted) {
         if (base == null || donor == null || base.contains("<unrepresentable>")) return null;
-        CompilationUnit bcu = parse(base);
-        CompilationUnit dcu = parse(donor);
-        if (bcu == null || dcu == null) return null;
+        Parsed bp = parsed(base), dp = parsed(donor);
+        if (bp.cu == null || dp.cu == null) return null;
 
-        int[] bLines = lineStarts(base);
-        int[] dLines = lineStarts(donor);
-        List<String> bLineList = Arrays.asList(base.split("\n", -1));
-        List<String> dLineList = Arrays.asList(donor.split("\n", -1));
-        List<Member> bm = members(bcu, base, bLines, bLineList);
-        List<Member> dm = members(dcu, donor, dLines, dLineList);
+        int[] bLines = bp.starts, dLines = dp.starts;
+        List<String> bLineList = bp.lines, dLineList = dp.lines;
+        List<Member> bm = bp.members, dm = dp.members;
         if (bm == null || dm == null) return null;
 
         Map<String, List<Member>> dByKey = new HashMap<>();
@@ -127,6 +123,26 @@ final class AstMethodSplicer {
     }
 
     // ------------------------------------------------------------------ parsing
+
+    /** A parsed text; nothing of it may be changed. {@code cu} is null when the text is not Java, {@code members} also when a range is missing. */
+    record Parsed(CompilationUnit cu, int[] starts, List<String> lines, List<Member> members) {}
+
+    /** The same source and donor come back in every try of a repair: the last few texts of a thread are parsed once. */
+    private static final ThreadLocal<Map<String, Parsed>> RECENT = ThreadLocal.withInitial(() -> new LinkedHashMap<>(8, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Parsed> e) { return size() > 4; }
+    });
+
+    static Parsed parsed(String text) {
+        Map<String, Parsed> recent = RECENT.get();
+        Parsed p = recent.get(text);
+        if (p != null) return p;
+        CompilationUnit cu = parse(text);
+        int[] starts = lineStarts(text);
+        List<String> lines = Collections.unmodifiableList(Arrays.asList(text.split("\n", -1)));
+        p = new Parsed(cu, starts, lines, cu == null ? null : members(cu, text, starts, lines));
+        recent.put(text, p);
+        return p;
+    }
 
     static CompilationUnit parse(String text) {
         try {

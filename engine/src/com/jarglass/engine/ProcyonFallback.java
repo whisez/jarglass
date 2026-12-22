@@ -29,7 +29,15 @@ public final class ProcyonFallback {
     /** @return entry path (com/foo/Bar.java) -> source */
     public static Map<String, String> decompile(Path jar, Collection<String> internalNames, List<Path> libs,
                                                 int threads, long deadline) {
-        if (internalNames.isEmpty()) return new ConcurrentHashMap<>();
+        Map<String, String> out = new ConcurrentHashMap<>();
+        stream(jar, internalNames, libs, threads, deadline, n -> true, out::put);
+        return out;
+    }
+
+    /** @param wanted asked right before a class is started. @param sink gets each source as soon as it is there */
+    static void stream(Path jar, Collection<String> internalNames, List<Path> libs, int threads, long deadline,
+                       java.util.function.Predicate<String> wanted, java.util.function.BiConsumer<String, String> sink) {
+        if (internalNames.isEmpty()) return;
         // Procyon names locals after their type/field with leading underscores dropped: "_36 x" becomes "36", which is
         // not Java. Decompile a copy where such names carry a marker prefix and undo it in the text afterwards.
         Path marked = jar.resolveSibling(jar.getFileName() + "."
@@ -39,18 +47,16 @@ public final class ProcyonFallback {
             if (markDigitNames(jar, marked)) {
                 List<String> names = new ArrayList<>();
                 for (String n : internalNames) names.add(markClass(n));
-                Map<String, String> raw = decompile0(marked, names, libs, threads, deadline);
-                Map<String, String> out = new ConcurrentHashMap<>();
-                for (Map.Entry<String, String> e : raw.entrySet())
-                    out.put(unmarkClass(e.getKey().substring(0, e.getKey().length() - 5)) + ".java", unmarkText(e.getValue()));
-                return out;
+                decompile0(marked, names, libs, threads, deadline, n -> wanted.test(unmarkClass(n)),
+                        (file, src) -> sink.accept(unmarkClass(file.substring(0, file.length() - 5)) + ".java", unmarkText(src)));
+                return;
             }
         } catch (Exception ignored) {
             // fall back to the plain jar
         } finally {
             try { java.nio.file.Files.deleteIfExists(marked); } catch (Exception ignored) {}
         }
-        return decompile0(jar, internalNames, libs, threads, deadline);
+        decompile0(jar, internalNames, libs, threads, deadline, wanted, sink);
     }
 
     private static final String CLS = "Jgc", MEM = "jgm";
@@ -119,10 +125,8 @@ public final class ProcyonFallback {
         return any;
     }
 
-    private static Map<String, String> decompile0(Path jar, Collection<String> internalNames, List<Path> libs,
-                                                  int threads, long deadline) {
-        Map<String, String> out = new ConcurrentHashMap<>();
-        if (internalNames.isEmpty()) return out;
+    private static void decompile0(Path jar, Collection<String> internalNames, List<Path> libs,
+                                                  int threads, long deadline, java.util.function.Predicate<String> wanted, java.util.function.BiConsumer<String, String> sink) {
         List<JarFile> open = Collections.synchronizedList(new ArrayList<>());
         ThreadLocal<DecompilerSettings> settings = ThreadLocal.withInitial(() -> {
             try {
@@ -172,10 +176,11 @@ public final class ProcyonFallback {
                 };
                 Future<?> f = pool.submit(() -> {
                     try {
+                        if (!wanted.test(name)) return;
                         StringWriter sw = new StringWriter();
                         Decompiler.decompile(name, new PlainTextOutput(sw), settings.get());
                         String src = sw.toString().replaceFirst("^//\\s*\\n// Decompiled by Procyon[^\\n]*\\n//\\s*\\n\\n?", "");
-                        if (!released.get()) out.put(name + ".java", src);
+                        if (!released.get()) sink.accept(name + ".java", src);
                     } catch (Throwable ignored) {
                         // Procyon could not handle this class at all
                     } finally {
@@ -196,6 +201,8 @@ public final class ProcyonFallback {
             for (Future<?> f : futures) {
                 try {
                     f.get(Math.max(1, Math.min(PER_CLASS_SECONDS * 1000L + 500, deadline - System.currentTimeMillis() + 1000)), TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    throw e;
                 } catch (Exception ignored) {
                 }
             }
@@ -209,6 +216,5 @@ public final class ProcyonFallback {
             }
         }
         if (timeouts.get() > 0) Out.warn("Procyon: " + timeouts.get() + " sınıf " + PER_CLASS_SECONDS + " sn içinde bitmedi, atlandı");
-        return out;
     }
 }

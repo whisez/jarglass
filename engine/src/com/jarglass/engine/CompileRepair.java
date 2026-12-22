@@ -10,6 +10,8 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,7 +23,21 @@ import java.util.regex.Pattern;
  * Nothing that is compiled here is ever loaded or run, and annotation processors are off.
  */
 final class CompileRepair {
-    interface Donor { Map<String, String> decompile(Collection<String> names, long deadline); }
+    interface Donor {
+        Map<String, String> decompile(Collection<String> names, long deadline);
+        /** @param sink gets "a/b/C.java" and its source, at the latest when this returns */
+        default void stream(Collection<String> names, long deadline, Predicate<String> wanted, BiConsumer<String, String> sink) { decompile(names, deadline).forEach(sink); }
+    }
+
+    /** A donor that hands over every source as soon as it has it, and leaves out classes nobody waits for any more. */
+    interface Streaming extends Donor {
+        @Override void stream(Collection<String> names, long deadline, Predicate<String> wanted, BiConsumer<String, String> sink);
+        @Override default Map<String, String> decompile(Collection<String> names, long deadline) {
+            Map<String, String> r = new ConcurrentHashMap<>();
+            stream(names, deadline, n -> true, r::put);
+            return r;
+        }
+    }
 
     static final class Report {
         String skipped;                 // why nothing was checked, or null
@@ -49,7 +65,7 @@ final class CompileRepair {
     }
 
     private static final Set<String> MISSING_LIBRARY = Set.of("compiler.err.doesnt.exist", "compiler.err.cant.access", "compiler.err.cant.apply.symbol.noargs");
-    private static final int CHUNK = 40, AT_ONCE = 200;
+    private static final int CHUNK = 40, AT_ONCE = 200, BATCH = 60;
 
     /** The verdict on one text: complaints, or the classes when there are none. */
     private record Verdict(List<Complaint> complaints, Map<String, byte[]> classes) {}
@@ -67,7 +83,7 @@ final class CompileRepair {
     CompileRepair(List<Path> classpath, java.util.function.Function<String, byte[]> original, int threads, long deadline) {
         this.original = original;
         this.classpath = classpath;
-        this.threads = Math.max(1, Math.min(threads, 8));
+        this.threads = (int) Math.max(1, Math.min(threads, Math.min(12, Runtime.getRuntime().maxMemory() / (400L << 20))));
         this.deadline = deadline;
         // the Java most mods are built with; newer rules (code before super()) would hide real problems
         if (Runtime.version().feature() > 21) options.addAll(List.of("-source", "21"));
@@ -102,7 +118,8 @@ final class CompileRepair {
         ExecutorService helpers = Executors.newCachedThreadPool(r -> { Thread t = new Thread(null, r, "donor", 64L << 20); t.setDaemon(true); return t; });
         try {
             List<List<Item>> chunks = new ArrayList<>();
-            for (int i = 0; i < items.size(); i += CHUNK) chunks.add(items.subList(i, Math.min(items.size(), i + CHUNK)));
+            int size = Math.max(10, Math.min(CHUNK, items.size() / threads + 1));
+            for (int i = 0; i < items.size(); i += size) chunks.add(items.subList(i, Math.min(items.size(), i + size)));
             AtomicInteger done = new AtomicInteger();
             each(pool, chunks, c -> {
                 Set<Item> suspect = together(c);
@@ -124,35 +141,8 @@ final class CompileRepair {
                 int n = patch(it);
                 if (n > 0) { synchronized (rep) { rep.edits += n; } note(rep, it, n + " yerde düşen tür dönüşümü ya da sıra düzeltildi"); save(it); }
             });
-            // a decompiler needs a second or two just to start: with few classes left they all start at once
-            Map<String, Future<Map<String, String>>> started = new HashMap<>();
-            List<String> open = left.stream().filter(CompileRepair::open).map(it -> it.name).toList();
-            if (!open.isEmpty() && open.size() <= AT_ONCE) for (Map.Entry<String, Donor> d : donors.entrySet())
-                started.put(d.getKey(), helpers.submit(() -> d.getValue().decompile(open, deadline)));
-            for (Map.Entry<String, Donor> d : donors.entrySet()) {
-                left.removeIf(it -> !open(it));
-                if (left.isEmpty() || System.currentTimeMillis() > deadline) break;
-                Map<String, Item> byName = new LinkedHashMap<>();
-                for (Item it : left) byName.put(it.name, it);
-                Future<Map<String, String>> early = started.get(d.getKey());
-                Map<String, String> sources;
-                try {
-                    sources = early != null ? early.get(Math.max(1000, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS) : d.getValue().decompile(byName.keySet(), deadline);
-                } catch (InterruptedException | ExecutionException | TimeoutException e) {
-                    continue;
-                }
-                each(pool, left, it -> {
-                    String s = sources.get(it.name + ".java");
-                    if (s == null) return;
-                    try { s = Hygiene.source(s); } catch (RuntimeException ignored) {}
-                    if (!it.complaints.isEmpty()) transplant(it, s, d.getKey(), rep);
-                    if (it.complaints.isEmpty() && it.odd() > 0) align(it, s, d.getKey(), rep);
-                    if (it.complaints.isEmpty() && it.odd() > 0 && d.getKey().equals("CFR")) {
-                        String exits = withLoopExits(s);
-                        if (exits != null) align(it, exits, d.getKey(), rep);
-                    }
-                });
-            }
+            left.removeIf(it -> !open(it));
+            if (!left.isEmpty()) new Line(donors, left, pool, helpers, rep).run();
             each(pool, items, it -> {
                 if (it.complaints == null) return;
                 if (it.odd() > 0) warnInSource(it);
@@ -171,10 +161,120 @@ final class CompileRepair {
         } finally {
             pool.shutdownNow();
             helpers.shutdownNow();
+            // they read the archive, which is deleted soon
+            try { helpers.awaitTermination(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             for (StandardJavaFileManager fm : managers) try { fm.close(); } catch (IOException ignored) {}
             rep.ms = System.currentTimeMillis() - t0;
         }
         return rep;
+    }
+
+    /**
+     * Every file goes from donor to donor on its own: it is repaired the moment a donor has its class, and later donors
+     * only see what is still open. With few files the slow starters begin before anyone asks.
+     */
+    private final class Line {
+        private final class Feed {
+            final String engine;
+            final Donor donor;
+            final Map<String, CompletableFuture<String>> answers = new ConcurrentHashMap<>();
+            final List<String> asked = new ArrayList<>();
+            int coming;             // files that may still ask
+            Feed(String engine, Donor donor) { this.engine = engine; this.donor = donor; }
+
+            synchronized CompletableFuture<String> ask(String name) {
+                return answers.computeIfAbsent(name, k -> { asked.add(k); return new CompletableFuture<>(); });
+            }
+            synchronized void passed() { coming--; notifyAll(); }
+
+            void serve() {
+                try {
+                    while (true) {
+                        List<String> names;
+                        synchronized (this) {
+                            while (asked.size() < BATCH && coming > 0) wait();
+                            if (asked.isEmpty()) return;
+                            names = new ArrayList<>(asked);
+                            asked.clear();
+                        }
+                        try {
+                            names.removeIf(settled::contains);
+                            if (!names.isEmpty()) donor.stream(names, deadline, n -> !settled.contains(n), (file, s) -> {
+                                CompletableFuture<String> f = answers.get(file.substring(0, file.length() - 5));
+                                if (f != null) f.complete(s);
+                            });
+                        } catch (RuntimeException | StackOverflowError e) {
+                            Out.warn(engine + " çalıştırılamadı: " + e);
+                        } finally {
+                            for (String n : names) answers.get(n).complete(null);
+                        }
+                    }
+                } catch (InterruptedException ignored) {}
+            }
+        }
+
+        final List<Feed> feeds = new ArrayList<>();
+        final List<Item> items;
+        final Set<String> settled = ConcurrentHashMap.newKeySet();
+        final ExecutorService pool, helpers;
+        final Report rep;
+        final CountDownLatch open;
+
+        Line(Map<String, Donor> donors, List<Item> items, ExecutorService pool, ExecutorService helpers, Report rep) {
+            donors.forEach((k, v) -> feeds.add(new Feed(k, v)));
+            this.items = items;
+            this.pool = pool;
+            this.helpers = helpers;
+            this.rep = rep;
+            open = new CountDownLatch(items.size());
+        }
+
+        void run() {
+            for (int d = 0; d < feeds.size(); d++) {
+                Feed f = feeds.get(d);
+                f.coming = items.size();
+                // JD-Core starts at once and is rarely needed, the others need a second or two just to start
+                if (d == 0 || items.size() <= AT_ONCE && !f.engine.equals("JD-Core")) for (Item it : items) f.ask(it.name);
+                if (!f.asked.isEmpty()) f.coming = 0;
+                helpers.submit(f::serve);
+            }
+            for (Item it : items) next(it, 0);
+            try {
+                open.await(Math.max(1000, deadline + 20_000 - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private void next(Item it, int d) {
+            if (d == feeds.size() || !open(it) || System.currentTimeMillis() > deadline) {
+                settled.add(it.name);
+                for (Feed f : feeds.subList(d, feeds.size())) f.passed();
+                open.countDown();
+                return;
+            }
+            Feed f = feeds.get(d);
+            CompletableFuture<String> answer = f.ask(it.name);
+            f.passed();
+            answer.thenAcceptAsync(s -> {
+                try {
+                    if (s != null) repair(it, s, f.engine, rep);
+                } catch (Exception | StackOverflowError | AssertionError ignored) {
+                } finally {
+                    next(it, d + 1);
+                }
+            }, pool);
+        }
+    }
+
+    private void repair(Item it, String s, String engine, Report rep) {
+        try { s = Hygiene.source(s); } catch (RuntimeException ignored) {}
+        if (!it.complaints.isEmpty()) transplant(it, s, engine, rep);
+        if (it.complaints.isEmpty() && it.odd() > 0) align(it, s, engine, rep);
+        if (it.complaints.isEmpty() && it.odd() > 0 && engine.equals("CFR")) {
+            String exits = withLoopExits(s);
+            if (exits != null) align(it, exits, engine, rep);
+        }
     }
 
     private interface Work<T> { void on(T t) throws Exception; }
@@ -446,7 +546,7 @@ final class CompileRepair {
      * endless one. The branch is put back here; the comparison with the original decides whether that is right.
      */
     private static String withLoopExits(String donor) {
-        var cu = AstMethodSplicer.parse(donor);
+        var cu = AstMethodSplicer.parsed(donor).cu();
         if (cu == null) return null;
         int[] lines = AstMethodSplicer.lineStarts(donor);
         TreeMap<Integer, String> insert = new TreeMap<>(Comparator.reverseOrder());
@@ -550,6 +650,7 @@ final class CompileRepair {
 
     private static Set<String> membersOf(String text, Twin.Result t) {
         Set<String> r = new HashSet<>();
+        if (t.differences().isEmpty()) return r;
         for (AstMethodSplicer.Member m : members(text))
             for (Twin.Difference d : t.differences()) if (d.line() - 1 >= m.declLine && d.line() - 1 <= m.endLine) r.add(m.key);
         return r;
@@ -558,14 +659,14 @@ final class CompileRepair {
     /** Member key -> how much of it differs. */
     private static Map<String, Integer> weights(String text, Twin.Result t) {
         Map<String, Integer> r = new HashMap<>();
+        if (t.differences().isEmpty()) return r;
         for (AstMethodSplicer.Member m : members(text))
             for (Twin.Difference d : t.differences()) if (d.line() - 1 >= m.declLine && d.line() - 1 <= m.endLine) r.merge(m.key, d.size(), Integer::sum);
         return r;
     }
 
     private static List<AstMethodSplicer.Member> members(String text) {
-        var cu = AstMethodSplicer.parse(text);
-        List<AstMethodSplicer.Member> ms = cu == null ? null : AstMethodSplicer.members(cu, text, AstMethodSplicer.lineStarts(text), Arrays.asList(text.split("\n", -1)));
+        List<AstMethodSplicer.Member> ms = AstMethodSplicer.parsed(text).members();
         return ms == null ? List.of() : ms;
     }
 
@@ -591,6 +692,7 @@ final class CompileRepair {
     /** Member key -> number of complaints inside it. */
     private static Map<String, Integer> membersAt(String text, List<Complaint> l) {
         Map<String, Integer> r = new HashMap<>();
+        if (l.isEmpty()) return r;
         List<AstMethodSplicer.Member> ms = members(text);
         for (Complaint c : l)
             for (AstMethodSplicer.Member m : ms) if (c.pos >= m.declStart - 1 && c.pos < m.end) r.merge(m.key, 1, Integer::sum);
@@ -603,7 +705,7 @@ final class CompileRepair {
     }
 
     private static int count(String text) {
-        var cu = AstMethodSplicer.parse(text);
+        var cu = AstMethodSplicer.parsed(text).cu();
         if (cu == null) return Integer.MAX_VALUE;
         return cu.findAll(com.github.javaparser.ast.body.MethodDeclaration.class).size() + cu.findAll(com.github.javaparser.ast.body.FieldDeclaration.class).stream().mapToInt(f -> f.getVariables().size()).sum()
                 + cu.findAll(com.github.javaparser.ast.body.EnumConstantDeclaration.class).size();

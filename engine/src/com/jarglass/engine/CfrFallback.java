@@ -37,6 +37,10 @@ public final class CfrFallback {
         return decompileParallel(internalNames, threads, deadline, PER_CLASS_SECONDS * 1000L, (names, sink) -> decompile(jar, names, libs, sink));
     }
 
+    static void stream(Path jar, Collection<String> internalNames, List<Path> libs, int threads, long deadline, java.util.function.BiConsumer<String, String> sink) {
+        decompileParallel(internalNames, threads, deadline, PER_CLASS_SECONDS * 1000L, (names, out) -> decompile(jar, names, libs, (n, src) -> { out.accept(n, src); sink.accept(n, src); }));
+    }
+
     interface Driver { void run(Collection<String> names, java.util.function.BiConsumer<String, String> sink); }
 
     static Map<String, String> decompileParallel(Collection<String> internalNames, int threads, long deadline, long perClassMs, Driver driver) {
