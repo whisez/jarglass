@@ -12,8 +12,6 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,7 +43,7 @@ public final class DecompileJob {
         public int stallSeconds = 150;        // a decompiler that shows no progress for this long is abandoned
     }
 
-    private static final class Unit {
+    static final class Unit {
         String label;
         String archivePath;      // path inside the parent jar, null for main
         JarContents jar;
@@ -180,11 +178,15 @@ public final class DecompileJob {
             int methodsFixed = units.stream().mapToInt(x -> x.legacyMethods + x.cfrMethods + x.procyonMethods + x.jdMethods).sum();
             int failTotal = units.stream().mapToInt(x -> x.stillFailing.size()).sum();
             int missingTotal = units.stream().mapToInt(x -> x.missing.size()).sum();
-            long dur = System.currentTimeMillis() - started;
-            writeBuildFiles(outRoot, analysis, mainJar, units);
-            writeReport(outRoot, analysis, units, resCount, dur);
-            writeAiHelpFile(outRoot, units);
-            writeQualityReport(outRoot, units);
+            ReportFiles report = new ReportFiles(outRoot, analysis, units, totals, damaged, unmapped, warnings, cfg);
+            report.build = writeProject(outRoot, units);
+            report.mapping = mappingInfo;
+            report.minecraft = mcVersionUsed;
+            report.classes = totalTopLevel;
+            report.written = decompiledCount.get();
+            report.resources = resCount;
+            report.durationMs = System.currentTimeMillis() - started;
+            report.writeAll();
 
             String zipPath = null;
             if (cfg.zip) {
@@ -217,7 +219,8 @@ public final class DecompileJob {
             done.put("units", units.size());
             done.put("skippedLibraries", units.stream().mapToInt(x -> x.skipGroups.size()).sum());
             done.put("embedded", embeddedInfo);
-            done.put("durationMs", dur);
+            done.put("durationMs", report.durationMs);
+            done.put("report", outRoot.resolve(ReportFiles.HTML).toString());
             done.put("mainSrc", main.srcDir.toString());
             Map<String, Object> cmp = new LinkedHashMap<>();
             for (Unit u : units) if (u.compile != null && u.compile.skipped == null) {
@@ -1445,28 +1448,22 @@ public final class DecompileJob {
         return count;
     }
 
-    private void writeBuildFiles(Path outRoot, Analyzer.Result analysis, JarContents mainJar, List<Unit> units) {
+    /** Writes the Gradle project and tries to compile it. */
+    private ReportFiles.Build writeProject(Path outRoot, List<Unit> units) {
+        for (Unit u : units) SourceTidy.all(u.saved, u.compile);
         try {
-            List<BuildFiles.Lib> libs = new ArrayList<>();
-            Map<String, Integer> skipped = new LinkedHashMap<>();
-            Unit main = units.get(0);
-            main.skippedLibs.forEach((k, v) -> skipped.merge(k, v, Integer::sum));
-            if (!main.skipGroups.isEmpty()) {
-                Path lj = outRoot.resolve("libs/bundled-libraries.jar");
-                int n = BuildFiles.writeLibraryJar(main.remappedJar, main.skipGroups, lj);
-                if (n > 0) libs.add(new BuildFiles.Lib("atlanan gömülü kütüphaneler, " + n + " sınıf", lj));
-            }
-            for (Unit u : units) {
-                if (u == main || u.archivePath == null || u.archivePath.startsWith("META-INF/versions/") || u.remappedJar == null) continue;
-                Path lj = outRoot.resolve("libs").resolve(SafePaths.segment(u.label.replaceAll("(?i)\\.jar$", "")) + ".jar");
-                Files.createDirectories(lj.getParent());
-                Files.copy(u.remappedJar, lj, StandardCopyOption.REPLACE_EXISTING);
-                libs.add(new BuildFiles.Lib("iç içe JAR " + u.label + " (kaynağı nested/ altında)", lj));
-            }
-            BuildFiles.write(outRoot, analysis, mcVersionUsed, mappingInfo, skipped, libs, BuildFiles.pomVersions(mainJar));
-            Out.info("Gradle projesi hazırlandı (build.gradle" + (libs.isEmpty() ? "" : ", libs/ altında " + libs.size() + " jar") + ")");
+            BuildFiles.Project p = BuildFiles.collect(outRoot, units, mcVersionUsed, mappingInfo, cfg);
+            BuildFiles.write(p);
+            Out.info("Gradle projesi hazırlandı (build.gradle" + (p.libs.isEmpty() ? "" : ", libs/ altında " + p.libs.size() + " jar") + ")");
+            for (String v : p.unknownVersions()) warn("gradle.properties: " + v + " bilinmiyor, elle doldurulmalı (" + p.versions.get(v).from() + ")");
+            ProjectCheck.Result c = cfg.cfrFallback ? ProjectCheck.run(p, tmp, 120_000) : null;
+            if (c != null && c.skipped == null)
+                (c.ok() ? (java.util.function.Consumer<String>) Out::ok : (java.util.function.Consumer<String>) Out::warn).accept("Proje bütün olarak derlendi: "
+                        + (c.ok() ? c.files + " dosya, hata yok" : c.files + " dosyanın " + c.failed.size() + " tanesinde toplam " + c.errors + " hata" + (c.incomplete() ? " (eksik kitaplıklar dahil)" : "")));
+            return new ReportFiles.Build(p, c);
         } catch (Exception e) {
             warn("Gradle dosyaları yazılamadı: " + e.getMessage());
+            return null;
         }
     }
 
@@ -1499,6 +1496,10 @@ public final class DecompileJob {
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
             if (i == 0 && aw) line = line.replace("intermediary", "named");
+            else if (at && !mappings.sourceNs.equals("intermediary")) { // Forge reads runtime names here, also while building: the readable ones go in a comment
+                String named = mappings.remapString(line.replaceFirst("\\s*#.*", "")).strip();
+                if (!named.isEmpty() && !line.startsWith(named)) line = line.stripTrailing() + "   # " + named;
+            }
             else line = mappings.remapString(line);
             sb.append(line);
             if (i < lines.length - 1) sb.append('\n');
@@ -1506,286 +1507,7 @@ public final class DecompileJob {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    // ------------------------------------------------------------------ report
-
-    private void writeReport(Path outRoot, Analyzer.Result a, List<Unit> units, int resCount, long dur) throws IOException {
-        StringBuilder r = new StringBuilder();
-        r.append("# ").append(a.modName).append(" — kaynak kod\n\n");
-        r.append("JarGlass ile ").append(LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))).append(" tarihinde çıkarıldı.\n\n");
-        r.append("| Özellik | Değer |\n|---|---|\n");
-        row(r, "Dosya", a.file);
-        row(r, "Tür", a.loaderLabel);
-        row(r, "Mod ID", a.modId);
-        row(r, "Sürüm", a.modVersion);
-        row(r, "Minecraft", mcVersionUsed != null ? mcVersionUsed : a.mcVersionRaw);
-        row(r, "Yazarlar", a.authors.isEmpty() ? null : String.join(", ", a.authors));
-        row(r, "Java", a.javaVersion);
-        row(r, "İsim şeması", a.namespaceLabel);
-        row(r, "Eşleme", mappingInfo);
-        Map<String, Integer> skipped = new LinkedHashMap<>();
-        for (Unit u : units) u.skippedLibs.forEach((k, v) -> skipped.merge(k, v, Integer::sum));
-        if (!skipped.isEmpty()) {
-            StringBuilder sk = new StringBuilder();
-            skipped.forEach((k, v) -> sk.append(sk.length() > 0 ? ", " : "").append(k).append(" (").append(v).append(')'));
-            row(r, "Atlanan kütüphaneler", sk.toString());
-        }
-        row(r, "Sınıf (üst düzey)", String.valueOf(totalTopLevel));
-        row(r, "Yazılan kaynak dosyası", String.valueOf(decompiledCount.get()));
-        row(r, "Kaynak dosyası (resources)", String.valueOf(resCount));
-        row(r, "Süre", String.format(Locale.ROOT, "%.1f sn", dur / 1000.0));
-        if (pipelineReport.hasActivity()) {
-            r.append("\n## Deobfuscation Engine (9 Aşamalı Pipeline & Self-Test)\n\n");
-            r.append("| Metrik | Değer |\n|---|---|\n");
-            row(r, "ZKM Sınıf Anahtarları", pipelineReport.zkmKeysSolved + " / " + pipelineReport.zkmKeysTotal
-                    + " (kalan: " + pipelineReport.zkmKeysRemaining + ", tur: " + pipelineReport.zkmKeyRounds + ")");
-            row(r, "Shadow-Class Yükleme", pipelineReport.shadowLoaded + " başarılı (hata: " + pipelineReport.shadowFailed + ")");
-            row(r, "invokedynamic Çözümü", pipelineReport.totalIndyResolved() + " çözüldü (member: " + pipelineReport.indyMemberResolved
-                    + ", int: " + pipelineReport.indyIntResolved + ", long: " + pipelineReport.indyLongResolved
-                    + ", String: " + pipelineReport.indyStrResolved + ", kalan: " + pipelineReport.indyRemaining + ")");
-            row(r, "1. Aşama & Enum String[] Inline", String.valueOf(pipelineReport.stage1StringsInlined));
-            row(r, "Sahte try-catch & Ölü Kod", pipelineReport.fakeTryCatchRemoved + " handler, " + pipelineReport.deadInsnsRemoved + " ölü talimat");
-            row(r, "Allatori String XOR", pipelineReport.allatoriDecrypted + " / " + (pipelineReport.allatoriDecrypted + pipelineReport.allatoriFailed)
-                    + String.format(Locale.ROOT, " (%.2f%%)", pipelineReport.allatoriSuccessRate())
-                    + " · " + pipelineReport.allatoriMethodsRemoved + " çözücü silindi");
-            row(r, "Sabit Aritmetik Katlama", String.valueOf(pipelineReport.constantsFolded));
-            row(r, "Ölü ZKM Temizliği", pipelineReport.zkmMethodsCleaned + " metot, " + pipelineReport.deadKeyInitsRemoved
-                    + " anahtar init, " + pipelineReport.deadClinitsRemoved + " <clinit> silindi, "
-                    + pipelineReport.deadDesBlocksBypassed + " DES blok atlandı, " + pipelineReport.deadFieldsRemoved + " ölü alan");
-            row(r, "Unicode Yeniden Adlandırma", pipelineReport.unicodeClassesRenamed + " sınıf, "
-                    + pipelineReport.unicodeMethodsRenamed + " metot, " + pipelineReport.unicodeFieldsRenamed + " alan");
-            if (!pipelineReport.securityFindings.isEmpty()) {
-                r.append("\n## Güvenlik ve Davranış Taraması (" + pipelineReport.securityFindings.size() + " bulgu)\n\n");
-                r.append("| Önem | Kategori | Konum | Detay |\n|---|---|---|---|\n");
-                int shown = 0;
-                for (var f : pipelineReport.securityFindings) {
-                    if (shown++ >= 80) break;
-                    r.append("| ").append(f.severity).append(" | ").append(f.category)
-                            .append(" | `").append(f.location.replace("|", "\\|")).append("` | `")
-                            .append(f.detail.replace("|", "\\|").replace("`", "'")).append("` |\n");
-                }
-            }
-        }
-        if (!totals.closedVaults.isEmpty()) list(r, "Açılamayan şifreli kasalar", totals.closedVaults);
-        if (totals.passes.values().stream().anyMatch(o -> o.changed + o.undone > 0 || o.error != null)) {
-            r.append("\n## Deobfuscation adımları\n\n| Adım | Değişen sınıf | Geri alınan | Süre |\n|---|---|---|---|\n");
-            for (DeobfPasses.Outcome o : totals.passes.values())
-                r.append("| ").append(o.label).append(" | ").append(o.changed).append(" | ").append(o.undone).append(o.error != null ? " (adım hata verdi)" : "")
-                        .append(" | ").append(String.format(Locale.ROOT, "%.1f sn", o.ms / 1000.0)).append(" |\n");
-        }
-        r.append("\n## Arşivler\n\n");
-        for (Unit u : units) {
-            r.append("- **").append(u.label).append("** — ").append(u.saved.size()).append(" dosya → `")
-                    .append(outRoot.relativize(u.srcDir).toString().replace('\\', '/')).append("`");
-            if (!u.cfrReplaced.isEmpty()) r.append(" · onarılan sınıf: ").append(u.cfrReplaced.size())
-                    .append(" (Vineflower 1.10 ile ").append(u.legacyMethods).append(", CFR ile ").append(u.cfrMethods).append(", Procyon ile ").append(u.procyonMethods).append(", JD-Core ile ").append(u.jdMethods).append(" metot)");
-            if (!u.stillFailing.isEmpty()) r.append(" · kısmi: ").append(u.stillFailing.size());
-            if (!u.missing.isEmpty()) r.append(" · çıkarılamayan: ").append(u.missing.size());
-            r.append('\n');
-        }
-        for (Unit u : units) {
-            if (u.compile != null && !u.compile.choices.isEmpty())
-                list(r, u.label + " — başka decompiler'ın seçildiği ya da düzeltilen yerler", u.compile.choices.entrySet().stream().map(e -> e.getKey() + " — " + String.join("; ", e.getValue())).toList());
-            if (u.compile != null && !u.compile.odd.isEmpty())
-                list(r, u.label + " — derlenen ama asıl bytecode'dan farklı görünen metotlar (elle bakın)", u.compile.odd.entrySet().stream().map(e -> e.getKey() + " — " + e.getValue().replace('`', '\'')).toList());
-            if (u.compile != null && !u.compile.firstError.isEmpty())
-                list(r, u.label + " — derleyicinin hâlâ hata bulduğu sınıflar", u.compile.firstError.entrySet().stream().map(e -> e.getKey() + " — " + e.getValue()).toList());
-            if (!u.cfrReplaced.isEmpty()) list(r, u.label + " — ikinci decompiler ile onarılan sınıflar", u.cfrReplaced);
-            if (!u.wholeClass.isEmpty()) list(r, u.label + " — tamamen ikinci decompiler ile çıkarılan sınıflar", u.wholeClass);
-            if (!u.stillFailing.isEmpty()) list(r, u.label + " — hiçbir decompiler'ın tam çözemediği metot içeren sınıflar (bytecode yorumda)", u.stillFailing);
-            if (!u.missing.isEmpty()) list(r, u.label + " — çıkarılamayan sınıflar", u.missing);
-        }
-        if (!damaged.isEmpty()) list(r, "Bozuk olduğu için okunamayan sınıflar", new ArrayList<>(damaged.entrySet().stream().map(e -> e.getKey() + " — " + e.getValue()).toList()));
-        if (!unmapped.isEmpty()) list(r, "Eşlenemeyen isimler", new ArrayList<>(new TreeSet<>(unmapped)));
-        if (!warnings.isEmpty()) list(r, "Uyarılar", warnings);
-        Files.writeString(outRoot.resolve("DECOMPILE_REPORT.md"), r.toString(), StandardCharsets.UTF_8);
-    }
-
-    private static final Pattern METHOD_SIG_LINE = Pattern.compile(
-            "^\\s*(?!(if|for|while|switch|try|catch|else|synchronized)\\b)[\\w.$<>\\[\\],? ]+\\([^;{]*\\)\\s*(throws\\s+[\\w.$,\\s]+)?\\s*\\{\\s*$");
-
-    /**
-     * Collects everything no decompiler could fully resolve (methods left as bytecode, classes that
-     * could not be extracted at all) plus the deobfuscation engine's own unresolved counts, into a single
-     * file meant to be pasted into an AI assistant for help finishing the job by hand.
-     */
-    private void writeAiHelpFile(Path outRoot, List<Unit> units) throws IOException {
-        int failTotal = units.stream().mapToInt(u -> u.stillFailing.size()).sum();
-        int missingTotal = units.stream().mapToInt(u -> u.missing.size()).sum();
-        boolean deobfGaps = pipelineReport.hasActivity()
-                && (pipelineReport.zkmKeysRemaining > 0 || pipelineReport.indyRemaining > 0 || pipelineReport.allatoriFailed > 0);
-        if (failTotal == 0 && missingTotal == 0 && !deobfGaps) return;
-
-        StringBuilder r = new StringBuilder();
-        r.append("# JarGlass ile çözülemeyenler — AI yardımı için\n\n");
-        r.append("Bu dosya, JarGlass'ın (5 decompiler ve deobfuscation motoruyla) tam çözemediği kısımları içerir. ")
-                .append("Bu dosyanın tamamını bir AI sohbet asistanına yapıştırıp aşağıdaki metotları/sınıfları ")
-                .append("elle (bytecode'dan) Java koduna çevirmesini veya şifreleme/anahtar çözümü için yardım etmesini isteyebilirsiniz.\n\n");
-
-        if (pipelineReport.hasActivity()) {
-            r.append("## Deobfuscation motorunun çözemedikleri\n\n");
-            r.append("| Kategori | Durum |\n|---|---|\n");
-            if (pipelineReport.zkmKeysRemaining > 0)
-                row(r, "ZKM sınıf anahtarları", pipelineReport.zkmKeysRemaining + " sınıf anahtarı çözülemedi (" + pipelineReport.zkmKeysSolved + "/" + pipelineReport.zkmKeysTotal + " çözüldü) — bu sınıflardaki string/sayı sabitleri şifreli kalmış olabilir.");
-            if (pipelineReport.indyRemaining > 0)
-                row(r, "invokedynamic", pipelineReport.indyRemaining + " invokedynamic çağrısı çözülemedi — kaynakta eksik/hatalı lambda veya metot referansı olarak görünebilir.");
-            if (pipelineReport.allatoriFailed > 0)
-                row(r, "Allatori string şifrelemesi", pipelineReport.allatoriFailed + " string çözülemedi — kaynakta şifreli (anlamsız) metin olarak kalmıştır.");
-            r.append('\n');
-        }
-
-        for (Unit u : units) {
-            if (u.stillFailing.isEmpty() && u.missing.isEmpty()) continue;
-            r.append("## ").append(u.label).append('\n');
-
-            for (String name : u.stillFailing) {
-                Path p = u.saved.get(name);
-                if (p == null) continue;
-                List<String> blocks;
-                try {
-                    blocks = extractFailedMethodBlocks(Files.readString(p, StandardCharsets.UTF_8));
-                } catch (IOException e) {
-                    continue;
-                }
-                if (blocks.isEmpty()) continue;
-                r.append("\n### `").append(name.replace('/', '.')).append("` — ").append(blocks.size()).append(" metot bytecode olarak bırakıldı\n\n");
-                for (String b : blocks) {
-                    r.append("```java\n").append(b).append("\n```\n\n");
-                }
-            }
-            if (!u.missing.isEmpty()) {
-                r.append("\n### Hiç çıkarılamayan sınıflar (kaynak yok, sadece isim)\n\n");
-                for (String n : u.missing) r.append("- `").append(n.replace("/", ".")).append("`\n");
-                r.append('\n');
-            }
-        }
-
-        Files.writeString(outRoot.resolve("AI_YARDIM.md"), r.toString(), StandardCharsets.UTF_8);
-    }
-
-    /**
-     * Runs {@link SourceValidationEngine} over every saved source file and writes an explainable, per-class
-     * quality report. Read-only: validation never changes a single output file. Never reports a fake 100% —
-     * every ratio is computed from real counts gathered during this run.
-     */
-    private void writeQualityReport(Path outRoot, List<Unit> units) throws IOException {
-        List<SourceValidationEngine.UnitReport> reports = new ArrayList<>();
-        for (Unit u : units) {
-            if (u.saved.isEmpty()) continue;
-            int fixed = u.legacyMethods + u.cfrMethods + u.procyonMethods + u.jdMethods;
-            reports.add(SourceValidationEngine.validateUnit(u.label, u.saved, u.expected().size(), u.missing.size(), fixed));
-        }
-        if (reports.isEmpty()) return;
-
-        StringBuilder r = new StringBuilder();
-        r.append("# JarGlass Kalite Raporu\n\n");
-        r.append("Bu rapor gerçek bir Java ayrıştırıcısıyla (JavaParser) üretilen, açıklanabilir bir kalite ölçümüdür. ")
-                .append("Skor hiçbir zaman gerçek dışı %100 göstermez; her bileşen bu çalıştırmada ölçülen gerçek sayılardan hesaplanır.\n\n")
-                .append("**Not:** \"Derlenen dosya\" her dosyanın asıl sınıflara karşı Java derleyicisinden (javac) geçtiğini gösterir. ")
-                .append("Derlenmek, kodun asıl sınıfla aynı davrandığını kanıtlamaz; böyle bir iddia yapılmaz.\n\n");
-
-        int totalExpected = 0, totalMissing = 0, totalFixed = 0, totalRemaining = 0, totalInvalid = 0, totalDup = 0, totalClasses = 0;
-        double weightedScore = 0;
-        for (SourceValidationEngine.UnitReport ur : reports) {
-            totalExpected += ur.classesExpected;
-            totalMissing += ur.classesMissing;
-            totalFixed += ur.methodsFixed;
-            totalRemaining += ur.methodsRemaining;
-            totalInvalid += ur.invalidCount();
-            totalDup += ur.duplicateTotal();
-            totalClasses += ur.classes.size();
-            weightedScore += ur.score() * Math.max(1, ur.classesExpected);
-        }
-        int overall = totalExpected > 0 ? (int) Math.round(weightedScore / totalExpected) : (reports.isEmpty() ? 0 : reports.get(0).score());
-
-        r.append("## Genel skor: ").append(overall).append(" / 100\n\n");
-        r.append("| Bileşen | Değer |\n|---|---|\n");
-        row(r, "Sınıf kurtarma", (totalExpected - totalMissing) + " / " + totalExpected + " (eksik: " + totalMissing + ")");
-        row(r, "Metot kurtarma (donor ile onarılan)", totalFixed + " / " + (totalFixed + totalRemaining) + " (çözülemeyen: " + totalRemaining + ")");
-        int cf = 0, cc = 0, cb = 0, cu = 0;
-        for (Unit u : units) if (u.compile != null && u.compile.skipped == null) { cf += u.compile.files; cc += u.compile.clean; cb += u.compile.cleanBefore; cu += u.compile.unknown; }
-        if (cf > 0) row(r, "Derlenen dosya", cc + " / " + cf + " (onarımdan önce: " + cb + (cu > 0 ? "; " + cu + " dosya eksik kütüphane yüzünden ölçülemedi" : "") + ")");
-        int mc = 0, md = 0;
-        for (Unit u : units) if (u.compile != null) { mc += u.compile.compared; md += u.compile.different; }
-        if (mc > 0) row(r, "Asıl bytecode ile aynı işi yapan metot", (mc - md) + " / " + mc + " (çağrı, sabit ve akış sırası karşılaştırıldı)");
-        row(r, "Sözdizimi geçerli dosya", (totalClasses - totalInvalid) + " / " + totalClasses);
-        int astRepairs = units.stream().mapToInt(u -> u.astPathMethods).sum();
-        int lexerRepairs = units.stream().mapToInt(u -> u.lexerPathMethods).sum();
-        if (astRepairs + lexerRepairs > 0)
-            row(r, "Onarım yolu", astRepairs + " metot AST (JavaParser) ile, " + lexerRepairs
-                    + " metot satır-tabanlı yedek yol ile (donor çıktısı geçerli Java olmadığında)");
-        if (totalDup > 0) row(r, "Şüpheli yinelenen metot imzası", String.valueOf(totalDup) + " — splice/derleyici hatasına işaret edebilir, elle kontrol edin");
-
-        for (SourceValidationEngine.UnitReport ur : reports) {
-            r.append("\n## ").append(ur.label).append(" — skor: ").append(ur.score()).append(" / 100\n\n");
-            r.append("| Bileşen | Oran |\n|---|---|\n");
-            row(r, "Sınıf kurtarma", pct(ur.classRecoveryRatio()));
-            row(r, "Metot kurtarma", pct(ur.methodRecoveryRatio()));
-            row(r, "Sözdizimi geçerliliği", pct(ur.syntaxValidRatio()));
-            List<SourceValidationEngine.ClassReport> invalid = ur.classes.stream()
-                    .filter(c -> c.status == SourceValidationEngine.Status.SYNTAX_INVALID).toList();
-            if (!invalid.isEmpty()) {
-                r.append("\n### Sözdizimi doğrulanamayan sınıflar (").append(invalid.size()).append(")\n\n");
-                r.append("| Sınıf | Durum | İlk hata |\n|---|---|---|\n");
-                for (var c : invalid) {
-                    String first = c.problems.isEmpty() ? "" : c.problems.get(0).replace("|", "\\|");
-                    r.append("| `").append(c.name.replace('/', '.')).append("` | ").append(c.status)
-                            .append(" | `").append(first.length() > 140 ? first.substring(0, 140) + "…" : first).append("` |\n");
-                }
-            }
-            List<SourceValidationEngine.ClassReport> dup = ur.classes.stream().filter(c -> c.duplicateMethods > 0).toList();
-            if (!dup.isEmpty()) {
-                r.append("\n### Yinelenen metot imzası taşıyan sınıflar (").append(dup.size()).append(")\n\n");
-                for (var c : dup) r.append("- `").append(c.name.replace('/', '.')).append("` — ").append(c.duplicateMethods).append(" yineleme\n");
-            }
-        }
-        Files.writeString(outRoot.resolve("KALITE_RAPORU.md"), r.toString(), StandardCharsets.UTF_8);
-    }
-
-    private static String pct(double ratio) {
-        return String.format(Locale.ROOT, "%%%.1f", ratio * 100);
-    }
-
-    /** Pulls out each method whose body still contains the Vineflower "couldn't decompile" bytecode dump. */
-    private static List<String> extractFailedMethodBlocks(String source) {
-        List<String> out = new ArrayList<>();
-        String[] lines = source.split("\n", -1);
-        Set<Integer> used = new HashSet<>();
-        for (int i = 0; i < lines.length; i++) {
-            if (!lines[i].contains(MethodSplicer.VF_FAIL) || used.contains(i)) continue;
-            int start = i;
-            while (start > 0 && !METHOD_SIG_LINE.matcher(lines[start]).find()) start--;
-            if (!METHOD_SIG_LINE.matcher(lines[start]).find()) continue; // no enclosing signature found; skip
-            int depth = 0, end = start;
-            for (; end < lines.length; end++) {
-                for (char c : lines[end].toCharArray()) {
-                    if (c == '{') depth++;
-                    else if (c == '}') { depth--; if (depth == 0) break; }
-                }
-                if (depth == 0 && end > start) break;
-            }
-            end = Math.min(end, lines.length - 1);
-            if (end - start > 400) continue; // too large to be a useful single snippet
-            for (int k = start; k <= end; k++) used.add(k);
-            out.add(String.join("\n", Arrays.asList(lines).subList(start, end + 1)));
-        }
-        return out;
-    }
-
-    private static void row(StringBuilder r, String k, String v) {
-        if (v == null || v.isBlank()) return;
-        r.append("| ").append(k).append(" | ").append(v.replace("|", "\\|").replace("\n", " ")).append(" |\n");
-    }
-
-    private static void list(StringBuilder r, String title, List<String> items) {
-        r.append("\n## ").append(title).append(" (").append(items.size()).append(")\n\n");
-        int i = 0;
-        synchronized (items) {
-            for (String s : items) {
-                if (i++ >= 500) { r.append("- … ve ").append(items.size() - 500).append(" tane daha\n"); break; }
-                r.append("- `").append(s.replace("`", "'")).append("`\n");
-            }
-        }
-    }
+    // ------------------------------------------------------------------ warnings
 
     private void warn(String msg) {
         warnings.add(msg);
