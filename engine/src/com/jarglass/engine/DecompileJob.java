@@ -1183,6 +1183,14 @@ public final class DecompileJob {
 
         // --- donor 1: Vineflower 1.10
         Path legacy = LegacyVineflower.locate();
+        // it is a process of its own that takes seconds to start: with few classes the next two work meanwhile
+        java.util.concurrent.CompletableFuture<Map<String, String>> cfr = null, procyon = null;
+        if (legacy != null && failing.size() + missing.size() <= 100) {
+            Set<String> names = new LinkedHashSet<>(failing.keySet());
+            names.addAll(missing);
+            cfr = background(() -> CfrFallback.decompileParallel(u.remappedJar, names, libs, threads, repairDeadline));
+            procyon = background(() -> ProcyonFallback.decompile(u.remappedJar, names, libs, threads, repairDeadline));
+        }
         if (legacy != null) {
             Out.repair(0, 0, 0, "Vineflower 1.10");
             Set<String> targets = new LinkedHashSet<>(failing.keySet());
@@ -1221,7 +1229,7 @@ public final class DecompileJob {
         Set<String> targets = new LinkedHashSet<>(failing.keySet());
         targets.addAll(missing);
         if (!targets.isEmpty()) {
-            Map<String, String> donor = CfrFallback.decompileParallel(u.remappedJar, targets, libs, threads, repairDeadline);
+            Map<String, String> donor = cfr != null ? cfr.join() : CfrFallback.decompileParallel(u.remappedJar, targets, libs, threads, repairDeadline);
             for (String name : targets) {
                 String d = donor.get(name + ".java");
                 if (d == null) continue;
@@ -1250,7 +1258,7 @@ public final class DecompileJob {
         targets = new LinkedHashSet<>(failing.keySet());
         targets.addAll(missing);
         if (!targets.isEmpty()) {
-            Map<String, String> donor = ProcyonFallback.decompile(u.remappedJar, targets, libs, threads, repairDeadline);
+            Map<String, String> donor = procyon != null ? procyon.join() : ProcyonFallback.decompile(u.remappedJar, targets, libs, threads, repairDeadline);
             for (String name : targets) {
                 String d = donor.get(name + ".java");
                 if (d == null) continue;
@@ -1335,6 +1343,10 @@ public final class DecompileJob {
             int left = failing.values().stream().mapToInt(MethodSplicer::countVfFailures).sum();
             Out.warn(u.label + ": " + left + " metot hiçbir decompiler ile çözülemedi (bytecode yorum olarak eklendi)");
         }
+    }
+
+    private static <T> java.util.concurrent.CompletableFuture<T> background(java.util.function.Supplier<T> work) {
+        return java.util.concurrent.CompletableFuture.supplyAsync(work, r -> { Thread t = new Thread(null, r, "donor", 64L << 20); t.setDaemon(true); t.start(); });
     }
 
     /** Lets javac judge the sources and takes rejected methods from another decompiler where that one is accepted. */

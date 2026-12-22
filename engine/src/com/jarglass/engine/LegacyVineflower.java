@@ -59,9 +59,11 @@ public final class LegacyVineflower {
             cmd.add(dest.toString());
             // a file, because hundreds of nested jars do not fit in a Windows command line
             Path arguments = Files.write(work.resolve("args.txt"), cmd, StandardCharsets.UTF_8);
-            List<String> start = List.of(java, "-Xmx" + maxMb + "m", "-Xss4m", "-XX:+ExitOnOutOfMemoryError", "-Dfile.encoding=UTF-8",
+            List<String> start = new ArrayList<>(List.of(java, "-Xmx" + maxMb + "m", "-Xss4m", "-XX:+ExitOnOutOfMemoryError", "-Dfile.encoding=UTF-8",
                     "-Duser.language=en", "-Djarglass.parent=" + ProcessHandle.current().pid(), "-cp", legacyJar.toString(), "com.jarglass.cancel.LegacyMain",
-                    Base64.getEncoder().encodeToString(arguments.toString().getBytes(StandardCharsets.UTF_8)));
+                    Base64.getEncoder().encodeToString(arguments.toString().getBytes(StandardCharsets.UTF_8))));
+            // for a few classes the process ends before the optimising compiler would pay for itself
+            if (picked <= 150) start.addAll(1, List.of("-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC"));
             p = new ProcessBuilder(start)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
