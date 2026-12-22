@@ -218,6 +218,11 @@ html[data-scene="off"] :is(.drop-stage, .run-stage, .done-stage) { display: none
 .row .field { flex: 1; }
 .out-path { font-family: var(--mono); font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .action-bar { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; flex: none; }
+/* 3B sahnenin üstünde duran düğmeler: kapalıyken de zemin saydam olmaz */
+.action-bar .btn:not(.primary) { background: var(--panel-solid); border-color: var(--line-2); }
+.action-bar .btn:not(.primary):not(:disabled):hover { border-color: var(--text-3); }
+.action-bar .btn:disabled { opacity: 1; color: var(--text-3); }
+.action-bar .btn.primary:disabled { background: color-mix(in srgb, var(--accent) 30%, var(--panel-solid)); border-color: transparent; color: var(--text-2); }
 .queue-head, .page-head { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; flex: none; padding: 2px var(--s1); }
 .queue-head p, .page-head p { margin: 1px 0 0; }
 .page-head { margin-bottom: var(--s3); }
