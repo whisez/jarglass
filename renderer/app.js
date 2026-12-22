@@ -521,6 +521,7 @@ function runConfig(item) {
     renameObfuscated: s.renameObfuscated,
     skipLibraries: s.skipLibraries,
     deobfuscate: s.deobfuscate !== false,
+    deobfPasses: s.deobfPasses.filter((p) => p.on).map((p) => p.id),
   };
   if (s.outputMode === 'custom' && s.outputDir) cfg.output = s.outputDir + sep(s.outputDir) + stripExt(item.name) + '-src';
   return cfg;
@@ -763,17 +764,20 @@ function renderDone() {
   if (!item) { setHome('homeEmpty'); return; }
   const ev = item.result;
   const a = item.analysis || {};
-  const perfect = !ev.failed && !ev.missing;
+  const vaults = ev.closedVaults || [];
+  const partial = ev.failed || ev.missing;
+  const perfect = !partial && !vaults.length;
   const host = $('#homeDone');
   host.innerHTML = `
     <div class="done-hero glass">
       <div class="done-check ${perfect ? '' : 'warn'}">${icon(perfect ? 'check' : 'alert')}</div>
       <div class="cell">
-        <h2>${perfect ? 'Kaynak kod hazır' : 'Kaynak kod hazır — birkaç metot kısmi'}</h2>
+        <h2>${vaults.length ? 'Asıl kod çıkarılamadı — şifreli kasada' : perfect ? 'Kaynak kod hazır' : 'Kaynak kod hazır — birkaç metot kısmi'}</h2>
         <div class="done-path" title="${esc(ev.output)}">${esc(ev.output)}</div>
       </div>
       <button class="btn primary big" id="dOpenBrowser">${icon('code')}Gezginde aç</button>
     </div>
+    ${vaultNote(vaults)}
     <div class="done-stats">
       <div class="stat"><b>${fmtNum(ev.decompiled)}</b><span>kaynak dosyası</span></div>
       <div class="stat"><b>${fmtNum(ev.methodsRepaired || 0)}</b><span>onarılan metot</span></div>
@@ -810,7 +814,8 @@ function renderDone() {
             ${dp.securityFindingsCount ? `<dt>Güvenlik Taraması</dt><dd>${fmtNum(dp.securityFindingsCount)} bulgu${highSec ? ` (<span class="c-warn">${highSec} yüksek</span>)` : ''} — rapora bakın</dd>` : ''}
           </dl>`;
         })() : ''}
-        ${perfect ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar raporda.</span></div>`}
+        ${passSummary(ev)}
+        ${!partial ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar raporda.</span></div>`}
       </div>
       <div class="glass panel">
         <div class="panel-title">${icon('external')}Aç</div>
@@ -821,9 +826,9 @@ function renderDone() {
           ${ev.report ? `<button class="btn accent" id="dHtml">${icon('report')}Raporu aç</button>` : ''}
           <button class="btn" id="dReport">${icon('report')}Rapor metni</button>
           <button class="btn" id="dQuality">${icon('gauge')}Kalite raporu</button>
-          ${!perfect || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
+          ${partial || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
             ? `<button class="btn" id="dAiHelp">${icon('help')}AI yardımı</button>` : ''}
-          ${ev.deobfPipeline || (ev.securityFindings && ev.securityFindings.length) ? `<button class="btn accent" id="dAudit">${icon('shield')}Karşılaştırma ve güvenlik</button>` : ''}
+          ${ev.deobfPasses?.length || ev.deobfPipeline || (ev.securityFindings && ev.securityFindings.length) ? `<button class="btn accent" id="dAudit">${icon('shield')}Karşılaştırma ve güvenlik</button>` : ''}
         </div>
         <div class="done-actions" style="margin-top:16px">
           <button class="btn ghost" id="dNew">${icon('plus')}Yeni JAR</button>
@@ -851,7 +856,7 @@ function renderDone() {
         file: a.file || item.name,
         modName: a.modName || item.name,
         loader: a.loaderLabel || 'Java',
-        durationMs: ev.durationMs,
+        ...ev,
         pipeline: ev.deobfPipeline || {},
         securityFindings: ev.securityFindings || [],
       }, item, 'done');
@@ -865,6 +870,31 @@ function renderDone() {
   }));
 }
 
+/** Şifreli kasa açılmadıysa çıktı yalnız kasayı açan sınıflardır; bunu başarı gibi göstermeyiz. */
+function vaultNote(vaults) {
+  if (!vaults?.length) return '';
+  return `<div class="note vault" role="alert">${icon('alert')}<span><b>Asıl sınıflar şifreli bir kasada kaldı.</b> Anahtar ancak jar çalışırken oluşuyor, JarGlass ise jar'ı hiç çalıştırmaz. Çıktıda yalnız kasayı açan sınıflar var.<br><code>${vaults.map(esc).join('<br>')}</code></span></div>`;
+}
+
+function passSummary(ev) {
+  const passes = ev.deobfPasses || [];
+  if (!passes.length) return '';
+  const off = Object.keys(DEOBF_PASSES).length - passes.length;
+  const busy = passes.filter((p) => p.changed || p.undone || p.error);
+  const cell = (p) => [
+    p.error ? '<span class="c-err">çalışmadı, geri alındı</span>' : '',
+    p.changed ? `${fmtNum(p.changed)} sınıf değişti` : '',
+    p.undone ? `<span class="c-warn">${fmtNum(p.undone)} sınıf geri alındı</span>` : '',
+  ].filter(Boolean).join(' · ');
+  return `<div class="panel-title gap">${icon('wrench')}Deobfuscation adımları</div>
+    ${busy.length
+      ? `<dl class="kv">${busy.map((p) => `<dt>${esc(p.label)}</dt><dd title="${esc(p.error || '')}">${cell(p)}</dd>`).join('')}
+        ${ev.hiddenCallsLeft ? `<dt>Çözülemeyen gizli çağrı</dt><dd><span class="c-warn">${fmtNum(ev.hiddenCallsLeft)}</span></dd>` : ''}</dl>
+        ${busy.length < passes.length ? `<p class="muted small">Diğer ${passes.length - busy.length} adımın değiştireceği bir şey yoktu.</p>` : ''}`
+      : `<p class="muted small">${passes.length} adım çalıştı, çözülecek bir koruma izi bulunmadı.</p>`}
+    ${off > 0 ? `<p class="muted small">${off} adım ayarlardan kapatılmış.</p>` : ''}`;
+}
+
 // ======================================================================== quick deobf + security scan report
 
 async function runQuickScan(item) {
@@ -874,7 +904,7 @@ async function runQuickScan(item) {
       <div class="spinner"></div>
       <div class="cell">
         <h2>Deobfuscation ve güvenlik taraması sürüyor…</h2>
-        <div class="rep-sub">${esc(item.name)} — ZKM · Allatori · CFG · Unicode + URL / Webhook / ProcessBuilder / defineClass taranıyor</div>
+        <div class="rep-sub">${esc(item.name)} — Deobfuscation adımları + URL / Webhook / ProcessBuilder / defineClass taranıyor</div>
       </div>
     </div>`;
   setHome('homeReport');
@@ -897,65 +927,27 @@ function renderScanReport(data, item, backView) {
   const medC = findings.filter((f) => f.severity === 'medium').length;
   const infoC = findings.filter((f) => f.severity === 'info').length;
 
-  const pct = (beforeVal, afterVal) => {
-    if (!beforeVal || beforeVal <= 0) return afterVal === 0 ? 100 : 0;
-    return Math.max(0, Math.min(100, Math.round(((beforeVal - afterVal) / beforeVal) * 100)));
-  };
-
-  const indyBefore = bef.nonJdkIndy || (dp.indyResolved || 0) + (dp.indyRemaining || 0);
-  const indyAfter = aft.nonJdkIndy ?? (dp.indyRemaining || 0);
-  const tryBefore = bef.tryCatchBlocks || (dp.fakeTryCatchRemoved || 0);
-  const tryAfter = aft.tryCatchBlocks ?? Math.max(0, tryBefore - (dp.fakeTryCatchRemoved || 0));
   const uniBefore = (bef.unicodeClasses || 0) + (bef.unicodeMembers || 0);
   const uniAfter = (aft.unicodeClasses || 0) + (aft.unicodeMembers || 0);
-  const insnBefore = bef.instructions || 0;
-  const insnAfter = aft.instructions || 0;
-  const allatoriTotal = (dp.allatoriDecrypted || 0) + (dp.allatoriFailed || 0);
 
+  // Ortada çözülecek bir şey yoksa yüzde de yok: "%100" değil "gerek yok"; adım kapalıysa bakılmadı bile.
+  const ran = new Set((data.deobfPasses || []).map((p) => p.id));
+  const card = (pass, title, unit, solved, left, note, none = 'Bu jar\'da bulunmadı') => ({
+    title, note, none: ran.has(pass) ? ['Gerek yok', none] : ['Bakılmadı', 'Bu adım kapalı'], before: `${fmtNum(solved + left)} ${unit}`, after: fmtNum(left), bar: solved + left > 0 ? Math.floor((solved * 100) / (solved + left)) : null,
+  });
   const cards = [
-    {
-      title: 'invokedynamic (ZKM)',
-      before: fmtNum(indyBefore),
-      after: fmtNum(indyAfter),
-      bar: pct(indyBefore, indyAfter),
-      note: `${fmtNum(dp.indyResolved || 0)} çözüldü · ${fmtNum(dp.indyRemaining || 0)} kalan`,
-    },
-    {
-      title: 'ZKM Anahtar & Shadow',
-      before: `${fmtNum(dp.zkmKeysTotal || 0)} anahtar`,
-      after: dp.zkmKeysTotal ? `%${Math.round(((dp.zkmKeysSolved || 0) * 100) / dp.zkmKeysTotal)}` : 'Yok',
-      bar: dp.zkmKeysTotal ? Math.round(((dp.zkmKeysSolved || 0) * 100) / dp.zkmKeysTotal) : 100,
-      note: `Shadow: ${fmtNum(dp.shadowLoaded || 0)} başarılı · ${fmtNum(dp.shadowFailed || 0)} hata`,
-    },
-    {
-      title: 'Allatori String XOR',
-      before: `${fmtNum(allatoriTotal)} şifreli`,
-      after: allatoriTotal ? `%${dp.allatoriSuccessRate ?? 100}` : 'Yok',
-      bar: allatoriTotal ? Math.round(dp.allatoriSuccessRate ?? 100) : 100,
-      note: `${fmtNum(dp.allatoriDecrypted || 0)} çözüldü · ${fmtNum(dp.allatoriMethodsRemoved || 0)} çözücü silindi`,
-    },
-    {
-      title: 'Sahte try-catch & CFG',
-      before: fmtNum(tryBefore),
-      after: fmtNum(tryAfter),
-      bar: pct(tryBefore, tryAfter),
-      note: `${fmtNum(dp.fakeTryCatchRemoved || 0)} handler · ${fmtNum(dp.deadInsnsRemoved || 0)} ölü komut silindi`,
-    },
-    {
-      title: 'Unicode İsimlendirme',
-      before: fmtNum(uniBefore),
-      after: fmtNum(uniAfter),
-      bar: pct(uniBefore, uniAfter),
-      note: `${fmtNum(dp.unicodeClassesRenamed || 0)} sınıf · ${fmtNum(dp.unicodeMethodsRenamed || 0)} metot · ${fmtNum(dp.unicodeFieldsRenamed || 0)} alan`,
-    },
-    {
-      title: 'Bytecode & Sabit Katlama',
-      before: insnBefore ? fmtNum(insnBefore) : '—',
-      after: insnAfter ? fmtNum(insnAfter) : '—',
-      bar: insnBefore ? Math.min(100, Math.max(8, pct(insnBefore, insnAfter) * 3)) : 100,
-      note: `${fmtNum(dp.constantsFolded || 0)} sabit · ${fmtNum(dp.deadClinitsRemoved || 0)}+${fmtNum(dp.deadDesBlocksBypassed || 0)} <clinit> · ${fmtNum(dp.deadFieldsRemoved || 0)} alan`,
-    },
+    card('calls', 'Gizlenmiş çağrılar', 'çağrı', (data.hiddenCalls || 0) + (dp.indyResolved || 0), (data.hiddenCallsLeft || 0) + (dp.indyRemaining || 0), 'invokedynamic arkasına saklanan metot ve alanlar'),
+    card('zkm', 'ZKM anahtarları', 'anahtar', dp.zkmKeysSolved || 0, (dp.zkmKeysTotal || 0) - (dp.zkmKeysSolved || 0), `${fmtNum(dp.shadowFailed || 0)} çözücü okunamadı`),
+    card('zkm', 'Allatori metinleri', 'metin', dp.allatoriDecrypted || 0, dp.allatoriFailed || 0, `${fmtNum(dp.allatoriMethodsRemoved || 0)} çözücü metot silindi`),
+    card('vm', 'Sanal makine (Radon VM)', 'metot', data.vmMethods || 0, data.vmFailed || 0, 'Başka sanal makineler tanınmaz ve çözülmez', 'Radon VM izi yok. Başka sanal makineler tanınmaz ve çözülmez'),
+    card('flatten', 'Düzleştirilmiş akış', 'metot', data.flattened || 0, data.flattenedLeft || 0, 'Durumu kesin bilinmeyen döngü olduğu gibi kalır'),
+    card('zkm', 'Unicode adlar', 'ad', Math.max(0, uniBefore - uniAfter), uniAfter, `${fmtNum(dp.unicodeClassesRenamed || 0)} sınıf · ${fmtNum(dp.unicodeMethodsRenamed || 0)} metot · ${fmtNum(dp.unicodeFieldsRenamed || 0)} alan`),
   ];
+  // Kaç tane olduğu baştan bilinmeyen işler: yüzde uydurmak yerine yalnız yapılanı sayar.
+  const counts = [
+    ['Açılan şifreli metin', data.decryptedStrings], ['Geri konan sayı', data.restoredNumbers],
+    ['Silinen sahte try/catch', dp.fakeTryCatchRemoved], ['Katlanan sabit', dp.constantsFolded], ['Silinen ölü komut', dp.deadInsnsRemoved],
+  ].filter(([, n]) => n);
 
   const host = $('#homeReport');
   host.innerHTML = `
@@ -968,15 +960,20 @@ function renderScanReport(data, item, backView) {
       <button class="btn ghost" id="repBack">← Geri</button>
       ${backView === 'single' ? `<button class="btn primary" id="repDecompile">${icon('play')}Kaynak kodu çıkar</button>` : ''}
     </div>
+    ${vaultNote(data.closedVaults)}
     <div class="rep-compare">
       ${cards.map((c) => `
         <div class="cmp-card glass">
-          <div class="cmp-top"><span>${esc(c.title)}</span><span>%${c.bar}</span></div>
-          <div class="cmp-nums"><span class="cmp-before">${esc(c.before)}</span><span class="cmp-arrow">→</span><span class="cmp-after">${esc(c.after)}</span></div>
+          <div class="cmp-top"><span>${esc(c.title)}</span>${c.bar === null ? '' : `<span>%${c.bar}</span>`}</div>
+          ${c.bar === null
+            ? `<div class="cmp-none">${c.none[0]}</div><div class="cmp-note">${c.none[1]}</div>`
+            : `<div class="cmp-nums"><span class="cmp-before">${esc(c.before)}</span><span class="cmp-arrow">→</span><span class="cmp-after">${esc(c.after)}</span><span class="cmp-note">kaldı</span></div>
           <div class="bar"><i style="width:${c.bar}%"></i></div>
-          <div class="cmp-note">${esc(c.note)}</div>
+          <div class="cmp-note">${esc(c.note)}</div>`}
         </div>`).join('')}
     </div>
+    ${data.deobfPasses?.length ? `<div class="glass panel rep-passes">${passSummary(data)}
+      ${counts.length ? `<dl class="kv">${counts.map(([k, n]) => `<dt>${k}</dt><dd>${fmtNum(n)}</dd>`).join('')}</dl>` : ''}</div>` : ''}
     <div class="sec-panel glass">
       <div class="sec-bar">
         <div class="panel-title">${icon('shield')}Güvenlik ve davranış taraması (${fmtNum(findings.length)})</div>
@@ -1255,6 +1252,7 @@ async function renderSettings() {
   host.innerHTML = `
     <div class="glass panel" id="setMotion"></div>
     <div class="glass panel" id="setDefaults"></div>
+    <div class="glass panel" id="setPasses"></div>
     <div class="glass panel">
       <div class="panel-title">${icon('folder')}Çıktı konumu</div>
       <div class="opt col">
@@ -1286,6 +1284,7 @@ async function renderSettings() {
     </div>`;
   renderMotionPanel($('#setMotion'));
   renderOptionsDefaults($('#setDefaults'));
+  renderPasses($('#setPasses'));
   $$('#segOut button').forEach((b) => b.addEventListener('click', async () => {
     if (b.dataset.v === 'custom' && !state.settings.outputDir) {
       const d = await jg.pickFolder('Çıktı klasörü');
@@ -1315,6 +1314,64 @@ async function renderSettings() {
       <button class="btn" id="setClearCache">${icon('trash')}Eşleme önbelleğini temizle</button>
     </div>`;
   $('#setClearCache').addEventListener('click', async () => { await jg.clearCache(); toast('Önbellek temizlendi'); renderSettings(); });
+}
+
+/** Motorun deobfuscation adımları, varsayılan sırayla: ad ve ne yaptığı. */
+const DEOBF_PASSES = {
+  vm: ['Sanal makine (Radon VM)', 'Yalnız Radon\'un sanal makinesini geri çevirir. Başkaları, JarGlass\'ın kendi VM katmanı dahil, çözülmez'],
+  calls: ['Gizlenmiş çağrılar', 'invokedynamic arkasına saklanan metot ve alan erişimlerini düz çağrıya çevirir'],
+  reflect: ['Yansıma (reflection) çağrıları', 'Adı sabit yazılmış getMethod(…).invoke(…) çağrısını düz çağrıya çevirir; emin değilse dokunmaz'],
+  zkm: ['ZKM · Allatori · sabitler · Unicode adlar', 'ZKM anahtarları, Allatori metinleri ve okunamayan adlar'],
+  flow: ['Sahte dallar ve try/catch', 'Hiç çalışmayan dalları ve yalnız kafa karıştıran hata yakalayıcıları siler'],
+  strings: ['Şifreli metin ve sayılar', 'Çözücüler jar çalıştırılmadan, ayrı bir yorumlayıcıda hesaplanır'],
+  fold: ['Sabit hesap, sahte koşul ve ölü kod', 'Sonucu baştan belli olan hesap ve koşulları sadeleştirir'],
+  flatten: ['Düzleştirilmiş akış', 'Durum değişkeniyle dönen switch döngüsünü if ve döngülere geri açar'],
+  bridges: ['Köprü metot adları', 'Farklı ad verilmiş köprü ve asıl metodu yeniden aynı adda birleştirir'],
+  leftovers: ['Koruma kalıntıları', 'Artık çağrılmayan çözücü metotları ve boş tabloları siler'],
+};
+
+function renderPasses(host) {
+  const list = state.settings.deobfPasses;
+  const ids = Object.keys(DEOBF_PASSES);
+  const off = state.settings.deobfuscate === false;
+  const isDefault = list.every((p, i) => p.on && p.id === ids[i]);
+  host.innerHTML = `
+    <div class="panel-title">${icon('wrench')}Deobfuscation adımları</div>
+    <p class="muted small" id="passNote">${off ? 'Deobfuscation kapalı olduğu için hiçbiri çalışmaz.' : 'Yukarıdan aşağıya çalışır. Bir adım bir sınıfı bozarsa o sınıf kendiliğinden önceki haline döner.'}</p>
+    <ol class="pass-list" aria-label="Deobfuscation adımları, çalışma sırasıyla" aria-describedby="passNote">${list.map((p, i) => {
+      const [name, what] = DEOBF_PASSES[p.id];
+      return `<li class="opt" data-pass="${p.id}">
+        <span class="pass-no" aria-hidden="true">${i + 1}</span>
+        <div class="opt-text"><b>${name}</b><span id="pass-${p.id}">${what}</span></div>
+        <button class="icon-btn up" data-move="-1" aria-label="${name}: yukarı taşı" title="Yukarı taşı" ${off || i === 0 ? 'disabled' : ''}>${icon('chevron')}</button>
+        <button class="icon-btn down" data-move="1" aria-label="${name}: aşağı taşı" title="Aşağı taşı" ${off || i === list.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button>
+        <label class="switch"><input type="checkbox" aria-label="${name}" aria-describedby="pass-${p.id}" ${p.on ? 'checked' : ''} ${off ? 'disabled' : ''}><i></i></label>
+      </li>`;
+    }).join('')}</ol>
+    <div class="action-bar">
+      <button class="btn" id="passReset" ${isDefault ? 'disabled' : ''}>Varsayılana dön</button>
+      <span class="muted small" id="passSaid" role="status"></span>
+    </div>`;
+  // Kaydetmek ayarları yeniden çizer: odak aynı düğmeye döner, sonuç ekran okuyucuya söylenir.
+  const save = async (next, said, focus) => {
+    await saveSettings({ deobfPasses: next });
+    const el = focus.map((q) => $(q)).find((x) => x && !x.disabled);
+    if (el) el.focus();
+    $('#passSaid').textContent = said;
+  };
+  $$('[data-move]', host).forEach((b) => b.addEventListener('click', () => {
+    const { pass } = b.closest('li').dataset;
+    const next = [...list];
+    const i = next.findIndex((p) => p.id === pass), to = i + Number(b.dataset.move);
+    next.splice(to, 0, next.splice(i, 1)[0]);
+    const at = (dir) => `[data-pass="${pass}"] .${dir}`;
+    save(next, `${DEOBF_PASSES[pass][0]}: ${to + 1}. sırada`, b.classList.contains('up') ? [at('up'), at('down')] : [at('down'), at('up')]);
+  }));
+  $$('input', host).forEach((inp) => inp.addEventListener('change', () => {
+    const { pass } = inp.closest('li').dataset;
+    save(list.map((p) => (p.id === pass ? { id: p.id, on: inp.checked } : p)), `${DEOBF_PASSES[pass][0]}: ${inp.checked ? 'açık' : 'kapalı'}`, [`[data-pass="${pass}"] input`]);
+  }));
+  $('#passReset', host).addEventListener('click', () => save(ids.map((id) => ({ id, on: true })), 'Varsayılan sıraya dönüldü', ['[data-pass] input']));
 }
 
 function renderOptionsDefaults(host) {

@@ -44,6 +44,7 @@ const runEngine = require('./engine-runner').createRunner({
   onStart: (jobId, child) => jobs.set(jobId, child),
   onEnd: (jobId) => jobs.delete(jobId),
 });
+const { cleanPasses } = require('./deobf-passes');
 
 /** Yarım kalan işin izlerini siler. Yalnız motorun bu iş için açtığını bildirdiği ve "tamamlanmadı" işaretli klasöre dokunur. */
 function cleanUp(jobId, removeOutput) {
@@ -86,6 +87,7 @@ const defaultSettings = {
   renameObfuscated: false,
   skipLibraries: false,
   deobfuscate: true,
+  deobfPasses: cleanPasses(), // [{id, on}], çalışma sırasıyla
   animSpeed: 1,     // UI animation duration multiplier (0 = off)
   scene3d: 'high',  // 3D arka plan: off | low | high
   theme: 'dark',    // dark | light | system
@@ -106,7 +108,7 @@ function cleanSettings(raw) {
     const v = raw?.[k];
     if (typeof v !== typeof defaultSettings[k]) continue;
     if (SETTING_CHOICES[k] && !SETTING_CHOICES[k].includes(v)) continue;
-    out[k] = v;
+    out[k] = k === 'deobfPasses' ? cleanPasses(v) : v;
   }
   return out;
 }
