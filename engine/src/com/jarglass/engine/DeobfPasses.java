@@ -30,10 +30,27 @@ final class DeobfPasses {
         final Opaque.Stats opaque = new Opaque.Stats();
         final Unflatten.Stats flat = new Unflatten.Stats();
         final Reflection.Stats reflect = new Reflection.Stats();
+        final Bridges.Stats bridges = new Bridges.Stats();
         /** Entries an earlier step rewrote. */
         final Set<String> touched = new HashSet<>();
         /** Encrypted archives that were found and could not be opened. */
         final List<String> closedVaults = new ArrayList<>();
+
+        /** For the user interface: the steps, what they solved and what they left. */
+        Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("deobfPasses", passes.values().stream().map(Outcome::toMap).toList());
+            m.put("closedVaults", closedVaults);
+            m.put("hiddenCalls", calls.resolved);
+            m.put("hiddenCallsLeft", calls.left);
+            m.put("decryptedStrings", strings.decrypted);
+            m.put("restoredNumbers", strings.numbersFolded);
+            m.put("vmMethods", vm.methods);
+            m.put("vmFailed", vm.failed);
+            m.put("flattened", flat.methods);
+            m.put("flattenedLeft", flat.left);
+            return m;
+        }
     }
 
     static final class Outcome {
@@ -76,6 +93,7 @@ final class DeobfPasses {
             Opaque.apply(e, t.opaque);
         });
         add("flatten", "Düzleştirilmiş akış", (e, t, r) -> Unflatten.apply(e, t.flat));
+        add("bridges", "Köprü metot adları", (e, t, r) -> Bridges.apply(e, t.bridges));
         add("leftovers", "Koruma kalıntıları", (e, t, r) -> FlowClean.strip(e, t.touched, t.flow));
     }
 
@@ -268,7 +286,10 @@ final class DeobfPasses {
             classes++;
             if (classes > 40) return null;
             ClassScan s = ClassScan.of(e.getValue());
+            // the call itself is often hidden, the class loader it is made on cannot be
             defines |= s.utf8.contains("defineClass");
+            if (s.valid) defines |= Set.of("java/lang/ClassLoader", "java/security/SecureClassLoader", "java/net/URLClassLoader")
+                    .contains(String.valueOf(new ClassReader(e.getValue()).getSuperName()));
             ciphers |= s.utf8.contains("javax/crypto/Cipher") || s.utf8.contains("java/security/MessageDigest");
         }
         if (!defines || !ciphers) return null;
@@ -279,8 +300,15 @@ final class DeobfPasses {
             for (byte x : b) n[x & 0xff]++;
             double h = 0;
             for (int c : n) if (c > 0) h -= (double) c / b.length * Math.log((double) c / b.length) / Math.log(2);
-            if (h > 7.7 && !(b[0] == 'P' && b[1] == 'K') && !(b[0] == (byte) 0x89 && b[1] == 'P')) return e.getKey();
+            if (h > 7.7 && !compressed(b)) return e.getKey();
         }
         return null;
+    }
+
+    /** Ordinary packed files look just as random: zip, gzip, png, jpeg, webp/wav, ogg, flac, mp3, woff, xz, zstd, 7z, class. */
+    private static boolean compressed(byte[] b) {
+        int m = (b[0] & 0xff) << 24 | (b[1] & 0xff) << 16 | (b[2] & 0xff) << 8 | b[3] & 0xff;
+        for (int k : new int[]{0x89504E47, 0x52494646, 0x4F676753, 0x664C6143, 0x774F4646, 0x774F4632, 0xFD377A58, 0x28B52FFD, 0x377ABCAF, 0xCAFEBABE, 0x47494638}) if (m == k) return true;
+        return m >>> 16 == 0x504B || m >>> 16 == 0x1F8B || m >>> 16 == 0xFFD8 || m >>> 8 == 0x494433 || m >>> 20 == 0xFFF;
     }
 }

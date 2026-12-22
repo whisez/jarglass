@@ -229,9 +229,7 @@ public final class DecompileJob {
                 cmp.merge("unknown", u.compile.unknown, (x, y) -> (Integer) x + (Integer) y);
             }
             if (!cmp.isEmpty()) done.put("compile", cmp);
-            done.put("deobfPasses", totals.passes.values().stream().map(DeobfPasses.Outcome::toMap).toList());
-            done.put("closedVaults", totals.closedVaults);
-            done.put("hiddenCallsLeft", totals.calls.left);
+            done.putAll(totals.toMap());
             if (pipelineReport.hasActivity()) done.put("deobfPipeline", pipelineReport.toMap());
             if (!pipelineReport.securityFindings.isEmpty()) {
                 done.put("securityFindings", pipelineReport.securityFindings.stream().limit(100).map(f -> f.toMap()).toList());
@@ -1673,6 +1671,7 @@ public final class DecompileJob {
             if (u.saved.isEmpty()) continue;
             int fixed = u.legacyMethods + u.cfrMethods + u.procyonMethods + u.jdMethods;
             reports.add(SourceValidationEngine.validateUnit(u.label, u.saved, u.expected().size(), u.missing.size(), fixed));
+            reports.get(reports.size() - 1).closedVault = totals.closedVaults.stream().anyMatch(v -> v.startsWith(u.label + ": "));
         }
         if (reports.isEmpty()) return;
 
@@ -1698,6 +1697,7 @@ public final class DecompileJob {
         int overall = totalExpected > 0 ? (int) Math.round(weightedScore / totalExpected) : (reports.isEmpty() ? 0 : reports.get(0).score());
 
         r.append("## Genel skor: ").append(overall).append(" / 100\n\n");
+        if (!totals.closedVaults.isEmpty()) r.append("**Asıl sınıflar şifreli kasada kaldı.** Aşağıdaki sayılar yalnız kasayı açan sınıfları ölçer; bu yüzden skor 0 sayıldı.\n\n");
         r.append("| Bileşen | Değer |\n|---|---|\n");
         row(r, "Sınıf kurtarma", (totalExpected - totalMissing) + " / " + totalExpected + " (eksik: " + totalMissing + ")");
         row(r, "Metot kurtarma (donor ile onarılan)", totalFixed + " / " + (totalFixed + totalRemaining) + " (çözülemeyen: " + totalRemaining + ")");

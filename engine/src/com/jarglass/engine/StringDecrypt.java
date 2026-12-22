@@ -185,6 +185,18 @@ final class StringDecrypt {
         final Map<String, Object> constFields = new HashMap<>(); // owner.name -> ConstantValue of never-written finals
         boolean anyLiteralArithmetic;
         final Map<String, Object> callCache = new HashMap<>();
+        private final Map<String, Set<String>> gibberish = new HashMap<>(); // decryptor -> unreadable inputs seen
+
+        /** Readable input is only decrypted by a method that has already shown it is fed with ciphertext. */
+        boolean plainInput(String method, Object[] args) {
+            boolean plain = false;
+            for (Object a : args) {
+                if (!(a instanceof String s) || s.isBlank()) continue;
+                if (readable(s)) plain = true;
+                else if (s.length() > 3) gibberish.computeIfAbsent(method, k -> new HashSet<>()).add(s);
+            }
+            return plain && gibberish.getOrDefault(method, Set.of()).size() < 3;
+        }
 
         Ctx(Map<String, ClassNode> classes) {
             this.classes = classes;
@@ -789,7 +801,7 @@ final class StringDecrypt {
         boolean xor = false, chars = false;
         for (AbstractInsnNode in : m.instructions) {
             int op = in.getOpcode();
-            if (op == Opcodes.IXOR || op == Opcodes.LXOR) xor = true;
+            if (op == Opcodes.IXOR || op == Opcodes.LXOR) xor |= constantStart(in) == null; // "literal ^ pool[3]" is a hidden number
             else if (op == Opcodes.CALOAD || op == Opcodes.CASTORE || op == Opcodes.I2C) chars = true;
             else if (in instanceof MethodInsnNode mi) {
                 if (mi.name.equals("getStackTrace")) { xor = true; chars = true; }
@@ -798,6 +810,19 @@ final class StringDecrypt {
             }
         }
         return xor && chars;
+    }
+
+    /** First instruction of the calculation ending at {@code end} when it uses nothing but literals and static number tables. */
+    private static AbstractInsnNode constantStart(AbstractInsnNode end) {
+        if (end == null) return null;
+        if (isPush(end)) return end;
+        int op = end.getOpcode();
+        if (op == Opcodes.INEG || op == Opcodes.LNEG || op == Opcodes.I2L || op == Opcodes.L2I) return constantStart(prevReal(end));
+        AbstractInsnNode b = isArith(op) || op == Opcodes.IALOAD || op == Opcodes.LALOAD ? constantStart(prevReal(end)) : null;
+        AbstractInsnNode a = b == null ? null : prevReal(b);
+        if (a == null) return null;
+        if (isArith(op)) return constantStart(a);
+        return a.getOpcode() == Opcodes.GETSTATIC && ((FieldInsnNode) a).desc.startsWith("[") ? a : null;
     }
 
     /**
@@ -1209,6 +1234,7 @@ final class StringDecrypt {
             for (int i = 0; i < args.length; i++) args[i] = vals.get(i).v;
             if (op == Opcodes.INVOKESTATIC && ctx.decryptors.contains(mi.owner + "." + mi.name + mi.desc)) {
                 for (Object a : args) if (a != null && a.getClass().isArray()) return record(in, unk);
+                if (ctx.plainInput(mi.owner + "." + mi.name + mi.desc, args)) return record(in, unk);
                 String key = owner + "." + method + "|" + mi.owner + "." + mi.name + mi.desc + Arrays.deepToString(args);
                 Object r = ctx.callCache.computeIfAbsent(key, kk -> {
                     try {

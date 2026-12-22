@@ -22,6 +22,7 @@ final class Hygiene {
     static byte[] fix(byte[] bytes) {
         ClassReader cr = new ClassReader(bytes);
         Set<String> realBridges = realBridges(cr);
+        Set<String> captured = capturedFields(cr);
         boolean isEnum = "java/lang/Enum".equals(cr.getSuperName());
         ClassWriter cw = new ClassWriter(0);
         ClassVisitor lvt = new ClassVisitor(Opcodes.ASM9, cw) {
@@ -39,7 +40,7 @@ final class Hygiene {
             public FieldVisitor visitField(int access, String name, String desc, String sig, Object value) {
                 // protectors flag ordinary fields ACC_ENUM so decompilers print them as enum constants
                 if (!isEnum) access &= ~Opcodes.ACC_ENUM;
-                FieldVisitor fv = super.visitField(name.startsWith("this$") || name.startsWith("val$") || name.startsWith("$") ? access : access & ~Opcodes.ACC_SYNTHETIC, name, desc, sig, value);
+                FieldVisitor fv = super.visitField(name.startsWith("this$") || name.startsWith("val$") || name.startsWith("$") || captured.contains(name) ? access : access & ~Opcodes.ACC_SYNTHETIC, name, desc, sig, value);
                 return fv == null ? null : new FieldVisitor(Opcodes.ASM9, fv) {
                     @Override
                     public AnnotationVisitor visitAnnotation(String d, boolean v) {
@@ -154,6 +155,27 @@ final class Hygiene {
     }
 
     /**
+     * Fields a constructor fills before it calls super(...): the outer instance or a captured variable, whatever name an
+     * obfuscator gave it. Shown as an ordinary field, the constructor argument behind it has no counterpart in source.
+     */
+    private static Set<String> capturedFields(ClassReader cr) {
+        Set<String> out = new HashSet<>();
+        ClassNode cn = new ClassNode();
+        cr.accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        int want = Opcodes.ACC_FINAL | Opcodes.ACC_SYNTHETIC;
+        for (MethodNode m : cn.methods) {
+            if (!m.name.equals("<init>")) continue;
+            for (AbstractInsnNode in : m.instructions) {
+                int op = in.getOpcode();
+                if (op >= 0 && !(in instanceof VarInsnNode) && op != Opcodes.PUTFIELD) break;
+                if (in instanceof FieldInsnNode f && f.owner.equals(cn.name))
+                    for (FieldNode d : cn.fields) if (d.name.equals(f.name) && d.desc.equals(f.desc) && (d.access & want) == want) out.add(d.name);
+            }
+        }
+        return out;
+    }
+
+    /**
      * Bridges javac really generated: instance, non-private, and the body only forwards to a same-named method
      * (hiding those again avoids duplicate erasure-clashing methods). Protectors flag real code (even static
      * main methods and constructors) as bridge+synthetic so decompilers print empty classes.
@@ -162,8 +184,9 @@ final class Hygiene {
         Set<String> out = new HashSet<>();
         ClassNode cn = new ClassNode();
         cr.accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        out.addAll(lambdaBodies(cn));
         for (MethodNode m : cn.methods) {
-            if (isAccessConstructor(cn.name, m)) { out.add(m.name + m.desc); continue; }
+            if (isAccessConstructor(cn, m)) { out.add(m.name + m.desc); continue; }
             if ((m.access & Opcodes.ACC_BRIDGE) == 0 || (m.access & Opcodes.ACC_SYNTHETIC) == 0) continue;
             if ((m.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) != 0 || m.name.startsWith("<")) continue;
             int real = 0, forwards = 0;
@@ -177,15 +200,35 @@ final class Hygiene {
         return out;
     }
 
+    /** Renamed lambda bodies: private, synthetic, and reached only as the target of a lambda of the same class. */
+    private static Set<String> lambdaBodies(ClassNode cn) {
+        Set<String> used = new HashSet<>(), called = new HashSet<>(), out = new HashSet<>();
+        for (MethodNode m : cn.methods)
+            for (AbstractInsnNode in : m.instructions) {
+                if (in instanceof MethodInsnNode mi && mi.owner.equals(cn.name)) called.add(mi.name + mi.desc);
+                if (!(in instanceof InvokeDynamicInsnNode d) || !d.bsm.getOwner().equals("java/lang/invoke/LambdaMetafactory") || d.bsmArgs.length < 3) continue;
+                if (d.bsmArgs[1] instanceof Handle h && h.getOwner().equals(cn.name)) used.add(h.getName() + h.getDesc());
+            }
+        int want = Opcodes.ACC_PRIVATE | Opcodes.ACC_SYNTHETIC;
+        for (MethodNode m : cn.methods)
+            if ((m.access & want) == want && used.contains(m.name + m.desc) && !called.contains(m.name + m.desc)) out.add(m.name + m.desc);
+        return out;
+    }
+
     /**
      * {@code Outer(args, Outer$1)}: javac (before nestmates) adds it so another class of the nest can reach a private
      * constructor. It only forwards to {@code this(args)} and drops the marker; printed, its parameter type has no
      * name in source. Anything that does more than forward is somebody's real code and is shown.
      */
-    static boolean isAccessConstructor(String owner, MethodNode m) {
+    static boolean isAccessConstructor(ClassNode cn, MethodNode m) {
+        String owner = cn.name;
         if (!m.name.equals("<init>") || (m.access & Opcodes.ACC_SYNTHETIC) == 0) return false;
         Type[] args = Type.getArgumentTypes(m.desc);
-        if (args.length == 0 || !args[args.length - 1].getDescriptor().matches("L.+\\$\\d+;")) return false;
+        if (args.length == 0 || args[args.length - 1].getSort() != Type.OBJECT) return false;
+        String marker = args[args.length - 1].getInternalName();
+        boolean anonymous = marker.matches(".+\\$\\d+"); // renamed ones are still listed as a class without a name
+        for (InnerClassNode i : cn.innerClasses) anonymous |= i.name.equals(marker) && i.innerName == null;
+        if (!anonymous) return false;
         String target = Type.getMethodDescriptor(Type.VOID_TYPE, java.util.Arrays.copyOf(args, args.length - 1));
         int expected = -1, slot = 0; // -1 = this, then each argument in order, then the call, then return
         for (AbstractInsnNode in : m.instructions) {
