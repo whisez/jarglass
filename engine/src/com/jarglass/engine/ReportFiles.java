@@ -534,7 +534,7 @@ final class ReportFiles {
             summary h2{display:inline;margin:0}
             [hidden]{display:none!important}
             footer{padding-bottom:32px;color:var(--text-3);font-size:12.5px}
-            @media(max-width:640px){header,main,footer{padding-left:12px;padding-right:12px}td:first-child{min-width:140px}}
+            @media(max-width:640px){header,main,footer{padding-left:12px;padding-right:12px}td:first-child{min-width:140px}#classes{min-width:620px}}
             @media print{.filters,#theme{display:none}.tall{max-height:none}body{background:#fff}}
             """;
 
