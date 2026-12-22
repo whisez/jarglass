@@ -44,6 +44,9 @@ final class CompileRepair {
         List<Complaint> complaints;
         Twin.Result twin;       // null until the file compiles
         int oddBefore;
+        String second, secondEngine; // compiles, but does something else than the original: used only when nothing better turns up
+        Verdict secondVerdict;
+        int secondOdd, secondMethods;
         int odd() { return twin == null ? 0 : twin.size(); }
         Item(String name, Path path, String text) { this.name = name; this.path = path; this.text = text; }
     }
@@ -135,8 +138,17 @@ final class CompileRepair {
                     try { s = Hygiene.source(s); } catch (RuntimeException ignored) {}
                     if (!it.complaints.isEmpty()) transplant(it, s, d.getKey(), rep);
                     if (it.complaints.isEmpty() && it.odd() > 0) align(it, s, d.getKey(), rep);
+                    if (it.complaints.isEmpty() && it.odd() > 0 && d.getKey().equals("CFR")) {
+                        String exits = withLoopExits(s);
+                        if (exits != null) align(it, exits, d.getKey(), rep);
+                    }
                 });
             }
+            each(pool, items, it -> {
+                if (it.complaints == null) return;
+                if (!it.complaints.isEmpty() && it.second != null) accept(it, it.second, it.secondVerdict, rep, it.secondEngine, it.secondMethods, it.complaints.size());
+                if (it.odd() > 0) warnInSource(it);
+            });
             for (Item it : items) {
                 if (it.complaints == null) { rep.unknown++; continue; }
                 if (it.twin != null) {
@@ -288,7 +300,7 @@ final class CompileRepair {
 
     // ------------------------------------------------------------------ small edits
 
-    private static final Pattern CONVERT = Pattern.compile("(\\S.*?) cannot be converted to (\\S.*)$", Pattern.MULTILINE);
+    private static final Pattern CONVERT = Pattern.compile("(?:.*: )?(\\S.*?) cannot be converted to (\\S.*)$", Pattern.MULTILINE);
     private static final Set<String> PRIMITIVE = Set.of("int", "long", "short", "byte", "char", "boolean", "float", "double");
 
     private record Edit(int from, int to, String text) {}
@@ -334,6 +346,7 @@ final class CompileRepair {
         if (c.start < 0 || c.end > s.length() || c.end <= c.start) return null;
         if (c.code.equals("compiler.err.call.must.be.first.stmt.in.ctor") || c.code.startsWith("compiler.err.call.must") || c.code.contains("ctor.calls.not.allowed"))
             return variant == 0 ? checksAfterSuper(s, c.pos) : null;
+        if (c.text.startsWith("flexible constructors")) return variant == 0 ? superFirst(s, c.pos) : null;
         Matcher m = CONVERT.matcher(c.text);
         if (!m.find()) return null;
         String to = m.group(2).trim();
@@ -354,7 +367,8 @@ final class CompileRepair {
         String raw = to.contains("<") && !lambda ? to.replaceAll("<.*>", "") : to;
         return switch (variant) {
             case 0 -> new Edit(c.start, c.end, "(" + to + ")" + wrap(expr));
-            case 1 -> PRIMITIVE.contains(to) ? null : new Edit(c.start, c.end, "(" + to + ")(Object)" + wrap(expr));
+            // boxing first and casting then would compile and always fail at run time
+            case 1 -> PRIMITIVE.contains(to) || PRIMITIVE.contains(m.group(1).trim()) ? null : new Edit(c.start, c.end, "(" + to + ")(Object)" + wrap(expr));
             default -> raw.equals(to) ? null : new Edit(c.start, c.end, "(" + raw + ")" + wrap(expr));
         };
     }
@@ -379,7 +393,52 @@ final class CompileRepair {
         return from == line || end <= 0 ? null : new Edit(from, end, s.substring(line, end) + s.substring(from, line));
     }
 
+    private static final Pattern SUPER_CALL = Pattern.compile("(?m)^\\s*(?:[\\w.]+\\.)?(?:super|this)\\([^;{}]*\\);\\s*\\n");
+    private static final Pattern STORE = Pattern.compile("\\s*this\\.[\\w$]+ = [\\w$]+;\\s*|" + NULL_CHECK.pattern());
+
+    /** "this.outer = x; super();" is how captured values look in bytecode; before Java 25 super() has to come first. */
+    private static Edit superFirst(String s, int at) {
+        Matcher m = SUPER_CALL.matcher(s);
+        for (int p = s.lastIndexOf('\n', at) + 1; m.find(p); p = m.end()) {
+            if (m.start() > at + 2000) return null;
+            String head = s.substring(m.start(), m.end());
+            int begin = m.start();
+            while (begin > 0) {
+                int prev = s.lastIndexOf('\n', begin - 2) + 1;
+                if (!STORE.matcher(s.substring(prev, begin)).matches()) break;
+                begin = prev;
+            }
+            if (begin == m.start()) continue;
+            return new Edit(begin, m.end(), head + s.substring(begin, m.start()));
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------ other decompilers
+
+    /**
+     * CFR leaves out "default: break loop;" when the switch is the last thing in the loop, which turns the loop into an
+     * endless one. The branch is put back here; the comparison with the original decides whether that is right.
+     */
+    private static String withLoopExits(String donor) {
+        var cu = AstMethodSplicer.parse(donor);
+        if (cu == null) return null;
+        int[] lines = AstMethodSplicer.lineStarts(donor);
+        TreeMap<Integer, String> insert = new TreeMap<>(Comparator.reverseOrder());
+        for (var l : cu.findAll(com.github.javaparser.ast.stmt.LabeledStmt.class)) {
+            com.github.javaparser.ast.stmt.Statement body = l.getStatement() instanceof com.github.javaparser.ast.stmt.WhileStmt w ? w.getBody()
+                    : l.getStatement() instanceof com.github.javaparser.ast.stmt.ForStmt f ? f.getBody()
+                    : l.getStatement() instanceof com.github.javaparser.ast.stmt.DoStmt d ? d.getBody() : null;
+            if (body == null || !body.isBlockStmt() || body.asBlockStmt().getStatements().isEmpty()) continue;
+            var last = body.asBlockStmt().getStatements().getLast().orElseThrow();
+            if (!last.isSwitchStmt() || last.getRange().isEmpty() || last.asSwitchStmt().getEntries().stream().anyMatch(e -> e.getLabels().isEmpty())) continue;
+            insert.put(AstMethodSplicer.offset(lines, last.getRange().get().end), "default: break " + l.getLabel().asString() + ";\n");
+        }
+        if (insert.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder(donor);
+        insert.forEach(sb::insert);
+        return sb.toString();
+    }
 
     private void transplant(Item it, String donor, String engine, Report rep) {
         int before = it.complaints.size();
@@ -394,6 +453,16 @@ final class CompileRepair {
                 Verdict v = judge(it.name, r.text);
                 List<Complaint> after = v.complaints;
                 Map<String, Integer> still = membersAt(r.text, after);
+                if (after.isEmpty()) {
+                    Twin.Result t = Twin.compare(v.classes, original);
+                    boolean same = membersOf(r.text, t).stream().noneMatch(take::contains);
+                    if (!same) {
+                        if (it.second == null || t.size() < it.secondOdd) {
+                            it.second = r.text; it.secondEngine = engine; it.secondVerdict = v; it.secondOdd = t.size(); it.secondMethods = r.replaced;
+                        }
+                        break;
+                    }
+                }
                 if (after.size() < it.complaints.size() && (round > 0 || Collections.disjoint(still.keySet(), take))) {
                     accept(it, r.text, v, rep, engine, r.replaced, before);
                     break;
@@ -407,7 +476,7 @@ final class CompileRepair {
         }
         if (!it.complaints.isEmpty() && repairable(it.complaints) && !MethodSplicer.hardFailed(donor) && !MethodSplicer.failedBody(donor)) {
             Verdict whole = judge(it.name, donor);
-            if (whole.complaints.isEmpty() && sameMembers(it.text, donor)) {
+            if (whole.complaints.isEmpty() && sameMembers(it.text, donor) && Twin.compare(whole.classes, original).size() == 0) {
                 take(it, donor, whole);
                 save(it);
                 synchronized (rep) { rep.wholeFiles++; }
@@ -418,13 +487,7 @@ final class CompileRepair {
 
     /** The file compiles, but some methods do not do what the original does: take each from the donor if that is closer. */
     private void align(Item it, String donor, String engine, Report rep) {
-        var cu = AstMethodSplicer.parse(it.text);
-        if (cu == null) return;
-        List<AstMethodSplicer.Member> ms = AstMethodSplicer.members(cu, it.text, AstMethodSplicer.lineStarts(it.text), Arrays.asList(it.text.split("\n", -1)));
-        if (ms == null) return;
-        Set<String> keys = new LinkedHashSet<>();
-        for (Twin.Difference d : it.twin.differences())
-            for (AstMethodSplicer.Member m : ms) if (d.line() - 1 >= m.declLine && d.line() - 1 <= m.endLine) keys.add(m.key);
+        Set<String> keys = membersOf(it.text, it.twin);
         int taken = 0, before = it.twin.differences().size();
         for (String k : keys) {
             if (taken > 20 || System.currentTimeMillis() > deadline) break;
@@ -433,7 +496,10 @@ final class CompileRepair {
             Verdict v = judge(it.name, r.text);
             if (!v.complaints.isEmpty()) continue;
             Twin.Result t = Twin.compare(v.classes, original);
-            if (t.methods() < it.twin.methods() || t.size() >= it.odd()) continue;
+            // a method that is only a little less wrong is no reason to mix two styles in one file
+            int now = t.size(), was = it.odd();
+            boolean solved = t.differences().size() < it.twin.differences().size();
+            if (t.methods() < it.twin.methods() || !solved && now * 2 > was || now > was) continue;
             it.text = r.text;
             it.twin = t;
             taken++;
@@ -453,13 +519,42 @@ final class CompileRepair {
         note(rep, it, methods + " metot " + engine + " çıktısından alındı: derleyici hatası " + before + " → " + now.size());
     }
 
+    private static Set<String> membersOf(String text, Twin.Result t) {
+        Set<String> r = new HashSet<>();
+        for (AstMethodSplicer.Member m : members(text))
+            for (Twin.Difference d : t.differences()) if (d.line() - 1 >= m.declLine && d.line() - 1 <= m.endLine) r.add(m.key);
+        return r;
+    }
+
+    private static List<AstMethodSplicer.Member> members(String text) {
+        var cu = AstMethodSplicer.parse(text);
+        List<AstMethodSplicer.Member> ms = cu == null ? null : AstMethodSplicer.members(cu, text, AstMethodSplicer.lineStarts(text), Arrays.asList(text.split("\n", -1)));
+        return ms == null ? List.of() : ms;
+    }
+
+    /** Says in the source itself which methods compile but do not seem to do what the original does. */
+    private static void warnInSource(Item it) {
+        int[] lines = AstMethodSplicer.lineStarts(it.text);
+        TreeMap<Integer, String> insert = new TreeMap<>(Comparator.reverseOrder());
+        for (AstMethodSplicer.Member m : members(it.text))
+            for (Twin.Difference d : it.twin.differences()) {
+                if (d.line() - 1 < m.declLine || d.line() - 1 > m.endLine) continue;
+                int at = lines[m.declLine], end = at;
+                while (end < it.text.length() && (it.text.charAt(end) == ' ' || it.text.charAt(end) == '\t')) end++;
+                String why = d.sample().replaceAll("[\\p{Cntrl}\\\\]", "?");
+                insert.putIfAbsent(at, it.text.substring(at, end) + "// JarGlass: dikkat, bu metot asıl bytecode'dan farklı görünüyor (" + (why.length() > 160 ? why.substring(0, 160) + "…" : why) + ")\n");
+            }
+        if (insert.isEmpty()) return;
+        StringBuilder sb = new StringBuilder(it.text);
+        insert.forEach(sb::insert);
+        it.text = sb.toString();
+        save(it);
+    }
+
     /** Member key -> number of complaints inside it. */
     private static Map<String, Integer> membersAt(String text, List<Complaint> l) {
         Map<String, Integer> r = new HashMap<>();
-        var cu = AstMethodSplicer.parse(text);
-        if (cu == null) return r;
-        List<AstMethodSplicer.Member> ms = AstMethodSplicer.members(cu, text, AstMethodSplicer.lineStarts(text), Arrays.asList(text.split("\n", -1)));
-        if (ms == null) return r;
+        List<AstMethodSplicer.Member> ms = members(text);
         for (Complaint c : l)
             for (AstMethodSplicer.Member m : ms) if (c.pos >= m.declStart - 1 && c.pos < m.end) r.merge(m.key, 1, Integer::sum);
         return r;
