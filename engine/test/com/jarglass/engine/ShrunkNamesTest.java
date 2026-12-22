@@ -16,21 +16,21 @@ class ShrunkNamesTest {
             "p/Op", """
                     package p;
                     public enum Op {
-                        ADD("+") { int calc(int x, int y) { return x + y; } },
-                        MUL("*", 5) { int calc(int x, int y) { return x * y; } int rank() { return super.rank() * 2; } };
-                        final String sign; private final int rank;
+                        ADD("+") { public int calc(int x, int y) { return x + y; } },
+                        MUL("*", 5) { public int calc(int x, int y) { return x * y; } public int rank() { return super.rank() * 2; } };
+                        public final String sign; private final int rank;
                         Op(String s) { this(s, 1); }
                         Op(String s, int r) { sign = s; rank = r; }
-                        abstract int calc(int x, int y);
-                        int rank() { return rank; }
+                        public abstract int calc(int x, int y);
+                        public int rank() { return rank; }
                     }""",
-            "p/Level", "package p; public enum Level { LOW, MID, HIGH; int up() { return ordinal() + 1; } }",
+            "p/Level", "package p; public enum Level { LOW, MID, HIGH; public int up() { return ordinal() + 1; } }",
             "p/Host", """
                     package p;
                     public class Host {
-                        static int count = 3;
-                        static class Part { static int twice(int v) { return v * 2; } }
-                        static String of(Level l) { switch (l) { case LOW: return "low"; case HIGH: return "high"; default: return "?"; } }
+                        public static int count = 3;
+                        public static class Part { public static int twice(int v) { return v * 2; } }
+                        public static String of(Level l) { switch (l) { case LOW: return "low"; case HIGH: return "high"; default: return "?"; } }
                     }""",
             "p/Main", """
                     package p;
@@ -47,7 +47,7 @@ class ShrunkNamesTest {
     private static final Map<String, String> NAMES = Map.ofEntries(
             Map.entry("p/Op", "a/a/c"), Map.entry("p/Op$1", "a/d"), Map.entry("p/Op$2", "a/a/e"),
             Map.entry("p/Level", "a/a/a"), Map.entry("p/Host", "a/a"), Map.entry("p/Host$Part", "a/a$a"), Map.entry("p/Host$1", "a/a/f"),
-            Map.entry("p/Op.sign", "a"), Map.entry("p/Op.rank", "a"), Map.entry("p/Op.ADD", "aDD"), Map.entry("p/Op.MUL", "b"),
+            Map.entry("p/Op.sign", "a"), Map.entry("p/Op.rankI", "a"), Map.entry("p/Op.ADD", "aDD"), Map.entry("p/Op.MUL", "b"),
             Map.entry("*.calc", "a"), Map.entry("*.rank", "b"), Map.entry("p/Level.LOW", "lOW"), Map.entry("p/Level.MID", "a"), Map.entry("p/Level.HIGH", "hIGH"),
             Map.entry("p/Host.count", "a"), Map.entry("*.of", "a"), Map.entry("*.twice", "a"), Map.entry("*.up", "c"),
             Map.entry("p/Main", "q/Main"));

@@ -713,9 +713,9 @@ final class ObfNames {
                 }
                 if (base == null) for (M m : members) if (m.getter != null || m.setter != null) {
                     F f = m.owner.field(m.getter != null ? m.getter : m.setter);
+                    if (f != null && f.isStatic() && f.desc.equals("L" + m.owner.name + ";") && m.getter != null) { base = "getInstance"; reason = "tekil örneği döndürüyor"; break; }
                     String s = f == null ? null : current(f);
                     if (s == null || s.startsWith("field_") || shape(s) || s.startsWith("$")) continue;
-                    if (f.isStatic() && f.desc.equals("L" + m.owner.name + ";") && m.getter != null) { base = "getInstance"; reason = "tekil örneği döndürüyor"; break; }
                     if (s.equals(s.toUpperCase(Locale.ROOT))) s = SmartNames.camel(s);
                     if (s == null) continue;
                     base = (m.getter == null ? "set" : f.desc.equals("Z") ? "is" : "get") + Character.toUpperCase(s.charAt(0)) + s.substring(1);

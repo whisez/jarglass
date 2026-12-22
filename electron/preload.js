@@ -42,6 +42,9 @@ contextBridge.exposeInMainWorld('jg', {
   resolve: (root, rel, offset) => ipcRenderer.invoke('code:resolve', root, rel, offset),
   memberAt: (root, rel, offset) => ipcRenderer.invoke('code:memberAt', root, rel, offset),
   locate: (root, target) => ipcRenderer.invoke('code:locate', root, target),
+  rename: (root, op) => ipcRenderer.invoke('source:rename', root, op),
+  renameUndo: (root) => ipcRenderer.invoke('source:renameUndo', root),
+  modInfo: (root) => ipcRenderer.invoke('source:modInfo', root),
   usages: (root, target) => ipcRenderer.invoke('source:usages', root, target),
   sourceBytecode: (root, unit, classes) => ipcRenderer.invoke('source:bytecode', root, unit, classes),
   sourceEngine: (root, unit, cls, engine) => ipcRenderer.invoke('source:engine', root, unit, cls, engine),
@@ -51,6 +54,7 @@ contextBridge.exposeInMainWorld('jg', {
   read: (file) => ipcRenderer.invoke('fs:read', file),
 
   open: (p) => ipcRenderer.invoke('shell:open', p),
+  report: (dir) => ipcRenderer.invoke('shell:report', dir),
   show: (p) => ipcRenderer.invoke('shell:show', p),
   vscode: (dir) => ipcRenderer.invoke('shell:vscode', dir),
   external: (url) => ipcRenderer.invoke('shell:external', url),

@@ -67,7 +67,7 @@ class MappedTextTest {
         String gear = Samples.source(out, "f/Gear");
         // Mojang eşlemesi 1.14.4 ve sonrasında var; 9.9.1 onlardan sayılır
         assertTrue(gear.contains(".tick()") && gear.contains(".health"), gear);
-        assertEquals("# comment\npublic net.minecraft.world.Beast health # health\nprotected net.minecraft.world.Beast bite(Lnet/minecraft/world/Beast;I)Z\n",
+        assertEquals("# comment\npublic net.minecraft.world.Beast f_101_ # health   # public net.minecraft.world.Beast health\nprotected net.minecraft.world.Beast m_103_(Lnet/minecraft/world/Beast;I)Z   # protected net.minecraft.world.Beast bite(Lnet/minecraft/world/Beast;I)Z\n",
                 Files.readString(out.resolve("src/main/resources/META-INF/accesstransformer.cfg")));
     }
 
@@ -99,7 +99,7 @@ class MappedTextTest {
 
     @Test
     void legacyAccessTransformerAndCoremod() {
-        assertEquals("public net.minecraft.Beast tick()V # func\npublic net.minecraft.Beast health\n", tr("META-INF/old_at.cfg", "public net.minecraft.Beast func_1_a()V # func\npublic net.minecraft.Beast field_2_b\n"));
+        assertEquals("public net.minecraft.Beast func_1_a()V # func   # public net.minecraft.Beast tick()V\npublic net.minecraft.Beast field_2_b   # public net.minecraft.Beast health\n", tr("META-INF/old_at.cfg", "public net.minecraft.Beast func_1_a()V # func\npublic net.minecraft.Beast field_2_b\n"));
         assertEquals("mapMethod('tick'); target('a.Engine')", tr("coremods/x.js", "mapMethod('func_1_a'); target('a.b')"));
         byte[] png = {(byte) 0x89, 'P', 'N', 'G', (byte) 0xff};
         assertSame(png, names().translate("logo.json", png));

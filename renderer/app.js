@@ -36,8 +36,11 @@ const stateCard = (o, cls = '') => `<div class="state glass ${o.kind || ''} ${cl
 
 /** Motor hatasını "ne oldu / ne yapmalı" ikilisine çevirir. Tanınmayan hata olduğu gibi gösterilir. */
 const ERROR_HELP = [
-  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Diğer programları kapatıp yeniden dene ya da "İç içe JAR\'lar" seçeneğini kapat.'],
-  [/geçerli bir jar|zip yapısı okunamadı|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
+  [/bellek yetmedi|outofmemory|heap space/i, 'Java belleği yetmedi', 'Ayarlar\'dan Java belleğini artır, diğer programları kapat ya da "İç içe JAR\'lar" seçeneğini kapat.'],
+  [/boş bellek yok/i, 'Bilgisayarda boş bellek kalmadı', 'Diğer programları kapatıp yeniden dene ya da Ayarlar\'dan Java belleğini azalt.'],
+  [/java çöktü/i, 'Java çöktü', 'Yeniden başlatıldı ama yine çöktü. Tekrarlarsa Ayarlar\'dan Java belleğini değiştirip dene.'],
+  [/motor takıldı/i, 'İş ilerlemiyordu, durduruldu', 'Seçeneklerden koruma çözmeyi ya da "İç içe JAR\'lar"ı kapatıp yeniden dene.'],
+  [/geçerli bir jar|yapısı (?:okunamadı|bozuk)|boş$/i, 'Dosya okunamadı', 'Dosya bozuk, yarım inmiş ya da JAR/ZIP değil. Yeniden indirip dene.'],
   [/dosya bulunamadı|nosuchfile/i, 'Dosya artık yerinde değil', 'Taşınmış ya da silinmiş olabilir. Dosyayı yeniden seç.'],
   [/java bulunamadı|java başlatılamadı|java 17\+/i, 'Java çalıştırılamadı', 'JarGlass\'ı yeniden kur ya da Java 17 veya üstünü yükle.'],
   [/access is denied|accessdenied|erişim engellendi|eperm|eacces/i, 'Klasöre yazma izni yok', 'Seçeneklerden başka bir çıktı klasörü seç.'],
@@ -104,7 +107,7 @@ const LOADERS = {
 
 const SHORTCUTS = [
   ['Ctrl+O', 'JAR aç'], ['Ctrl+P', 'Dosya adıyla bul'], ['Ctrl+Shift+F', 'Tüm kaynaklarda ara'], ['Ctrl+F', 'Açık ekranda ara'],
-  ['F12 / Ctrl+tık', 'Tanıma git'], ['Shift+F12', 'Kullanımlarını bul'], ['Alt+← / Alt+→', 'Geri / ileri'],
+  ['F12 / Ctrl+tık', 'Tanıma git'], ['Shift+F12', 'Kullanımlarını bul'], ['F2', 'Yeniden adlandır'], ['Alt+← / Alt+→', 'Geri / ileri'],
   ['Ctrl+B', 'Kaynak ve bytecode yan yana'], ['Ctrl+Tab', 'Sonraki sekme'], ['Ctrl+W', 'Sekmeyi kapat'], ['Esc', 'Kapat / iptal et'],
 ];
 const currentView = () => $('.nav-btn.active').dataset.view;
@@ -127,6 +130,7 @@ function onKey(e) {
   if (e.key !== 'Escape') return;
   // en üstteki katmandan başlayarak yalnız birini kapat
   if ($('#bcOverlay').classList.contains('show')) { closeBytecode(); return; }
+  if ($('#miOverlay').classList.contains('show')) { closeDialog(); return; }
   if ($('#diffOverlay').classList.contains('show')) { closeDiffClass(); return; }
   if (!$('#themePop').hidden) { $('#themePop').hidden = true; $('#btnTheme').focus(); return; }
   if (currentView() === 'browser' && !$('#findBar').hidden) { closeFind(); return; }
@@ -341,6 +345,7 @@ function renderSingle(item) {
       ${a.obfuscated ? '<dt>Karartma</dt><dd class="c-warn">Muhtemelen obfuscate edilmiş</dd>' : ''}
       ${a.libraryClasses ? `<dt>Gömülü kütüphane</dt><dd title="${esc((a.libraries || []).join(', '))}">${fmtNum(a.libraryClasses)} sınıf — ${esc((a.libraries || []).slice(0, 4).map((x) => x.replace(/ \(\d+\)$/, '')).join(', '))}${(a.libraries || []).length > 4 ? '…' : ''}</dd>` : ''}
     </dl>
+    ${modDetailsHtml(a.details)}
     ${nested.length ? `<div class="nested-list">${nested.slice(0, 40).map((n) => `<div class="nested-item">${icon('layers')}<span class="n">${esc(n.modName && n.modName !== stripExt(n.name) ? n.modName + ' — ' : '')}${esc(n.name)}</span><span class="muted">${fmtNum(n.classes)} sınıf</span></div>`).join('')}${nested.length > 40 ? `<div class="muted small">… ${nested.length - 40} tane daha</div>` : ''}</div>` : ''}`;
   renderOptions($('#optionsPanel'), item);
 }
@@ -375,6 +380,9 @@ function renderQueue() {
 
 // ------------------------------------------------------------------ options
 
+/** Paket jarlarında (ör. fabric-api) çevrilecek adlar yalnız iç jarlarda görünür. */
+const nsOf = (a) => a.nestedNamespace || a.namespace;
+
 function mappingChoices(a) {
   const all = [['auto', 'Otomatik'], ['mojang', 'Mojang'], ['yarn', 'Yarn'], ['mcp', 'MCP'], ['none', 'Kapalı']];
   if (!a) return all.map(([v, l]) => [v, l, true]);
@@ -382,7 +390,7 @@ function mappingChoices(a) {
     intermediary: ['auto', 'mojang', 'yarn', 'none'],
     srg: ['auto', 'mojang', 'none'],
     mcp: ['auto', 'mcp', 'mojang', 'none'],
-  }[a.namespace];
+  }[nsOf(a)];
   return all.map(([v, l]) => [v, l, !!allowed && allowed.includes(v)]);
 }
 
@@ -397,13 +405,13 @@ function outputPreview(item) {
 function renderOptions(host, item) {
   const s = state.settings;
   const a = item && item.analysis;
-  const needsMap = !a || ['intermediary', 'srg', 'mcp'].includes(a.namespace);
+  const needsMap = !a || ['intermediary', 'srg', 'mcp'].includes(nsOf(a));
   const choices = mappingChoices(a);
   const cur = choices.find(([v, , ok]) => v === s.mapping && ok) ? s.mapping : 'auto';
   const mapNote = !a ? 'Her JAR için uygun eşleme otomatik seçilir'
-    : a.namespace === 'intermediary' ? 'Fabric/Quilt modu: class_1234 gibi isimler gerçek isimlere çevrilir'
-    : a.namespace === 'srg' ? 'Forge 1.17+ modu: m_1234_ / f_1234_ isimleri Mojang isimlerine çevrilir'
-    : a.namespace === 'mcp' ? 'Eski Forge modu: func_1234_a isimleri MCP isimlerine çevrilir'
+    : nsOf(a) === 'intermediary' ? 'Fabric/Quilt modu: class_1234 gibi isimler gerçek isimlere çevrilir'
+    : nsOf(a) === 'srg' ? 'Forge 1.17+ modu: m_1234_ / f_1234_ isimleri Mojang isimlerine çevrilir'
+    : nsOf(a) === 'mcp' ? 'Eski Forge modu: func_1234_a isimleri MCP isimlerine çevrilir'
     : a.namespace === 'named' ? 'İsimler zaten okunabilir, eşleme gerekmiyor'
     : 'Minecraft referansı yok, eşleme gerekmiyor';
 
@@ -419,7 +427,7 @@ function renderOptions(host, item) {
     ${toggleRow('deobfuscate', 'Deobfuscation', 'String havuzları, bölünmüş static bloklar ve opak koşulları geri çevirir; karartılmış alanlara isim verir')}
     ${toggleRow('zip', 'ZIP de oluştur', 'Kaynak klasörünün yanına paylaşılabilir bir .zip koy')}
     ${a && a.kotlin || !a ? toggleRow('kotlin', 'Kotlin olarak yaz (.kt)', 'Deneysel — kapalıyken Kotlin sınıfları Java olarak yazılır') : ''}
-    ${a && a.obfuscated || !a ? toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'a, b, if gibi geçersiz/kısa isimleri derlenebilir isimlere çevirir') : ''}
+    ${a && a.obfuscated || !a ? toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'a, b, aa gibi adlara koddaki ipuçlarından okunur ad verir; eski ve yeni adlar AD_TABLOSU.tsv dosyasına yazılır') : ''}
     ${a && a.libraryClasses || !a ? toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', a ? `${fmtNum(a.libraryClasses)} sınıf (ViaVersion, Sodium, Fabric API…) yazılmaz; sadece modun kendi kodu çıkar, çok daha hızlı` : 'ViaVersion, Sodium, Fabric API gibi açık kaynak kütüphaneleri yazma; sadece modun kendi kodu') : ''}
     <div class="opt col">
       <div class="opt-text"><b>Çıktı</b></div>
@@ -807,7 +815,8 @@ function renderDone() {
             ${dp.securityFindingsCount ? `<dt>Güvenlik Taraması</dt><dd>${fmtNum(dp.securityFindingsCount)} bulgu${highSec ? ` (<span class="c-warn">${highSec} yüksek</span>)` : ''} — rapora bakın</dd>` : ''}
           </dl>`;
         })() : ''}
-        ${perfect ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar DECOMPILE_REPORT.md içinde.</span></div>`}
+        ${ev.mappingProblem ? `<div class="note">${icon('alert')}<span>${esc(ev.mappingProblem)}</span></div>` : ''}
+        ${perfect ? '' : `<div class="note">${icon('alert')}<span>Bazı metotlar decompiler'ların hiçbirinde tam çözülemedi (genelde optimize edilmiş/gölgelenmiş kütüphane kodu). Bu metotların bytecode'u yorum olarak dosyada duruyor; ayrıntılar raporda.</span></div>`}
       </div>
       <div class="glass panel">
         <div class="panel-title">${icon('external')}Aç</div>
@@ -815,7 +824,8 @@ function renderDone() {
           <button class="btn" id="dFolder">${icon('folder')}Klasörü aç</button>
           ${ev.zip ? `<button class="btn" id="dZip">${icon('zip')}ZIP'i göster</button>` : ''}
           <button class="btn" id="dCode">${icon('external')}VS Code'da aç</button>
-          <button class="btn" id="dReport">${icon('report')}Rapor</button>
+          ${ev.report ? `<button class="btn accent" id="dHtml">${icon('report')}Raporu aç</button>` : ''}
+          <button class="btn" id="dReport">${icon('report')}Rapor metni</button>
           <button class="btn" id="dQuality">${icon('gauge')}Kalite raporu</button>
           ${!perfect || (ev.deobfPipeline && (ev.deobfPipeline.zkmKeysRemaining || ev.deobfPipeline.indyRemaining || ev.deobfPipeline.allatoriFailed))
             ? `<button class="btn" id="dAiHelp">${icon('help')}AI yardımı</button>` : ''}
@@ -837,6 +847,7 @@ function renderDone() {
   $('#dFolder').addEventListener('click', () => jg.open(ev.output));
   if (ev.zip) $('#dZip').addEventListener('click', () => jg.show(ev.zip));
   $('#dCode').addEventListener('click', async () => { if (!(await jg.vscode(ev.output))) toast('VS Code bulunamadı', 'err'); });
+  if (ev.report) $('#dHtml').addEventListener('click', async () => { if (!(await jg.report(ev.output))) toast('Rapor açılamadı', 'err', 5000, 'rapor.html taşınmış ya da silinmiş olabilir.'); });
   $('#dReport').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'DECOMPILE_REPORT.md'); });
   $('#dQuality').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'KALITE_RAPORU.md'); });
   if ($('#dAiHelp')) $('#dAiHelp').addEventListener('click', async () => { await openBrowser(ev.output, title); openFile(ev.output + sep(ev.output) + 'AI_YARDIM.md'); });
@@ -1326,7 +1337,7 @@ function renderOptionsDefaults(host) {
     ${toggleRow('deobfuscate', 'Deobfuscation', 'Obfuscator izlerini geri çevir, karartılmış alanlara isim ver')}
     ${toggleRow('zip', 'ZIP de oluştur', 'Kaynak klasörünün yanına .zip koy')}
     ${toggleRow('kotlin', 'Kotlin olarak yaz (.kt)', 'Deneysel Kotlin çıktısı')}
-    ${toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'Geçersiz/kısa isimleri yeniden adlandır')}
+    ${toggleRow('renameObfuscated', 'Karartılmış isimleri düzelt', 'a, b, aa gibi adlara okunur ad verir, tablosunu yazar')}
     ${toggleRow('skipLibraries', 'Gömülü kütüphaneleri atla', 'Bilinen açık kaynak kütüphaneleri yazma, sadece modun kendi kodu')}
     <div class="opt col">
       <div class="opt-text"><b>Java belleği</b><span>Büyük JAR'larda "bellek yetmedi" görürsen artır. Otomatik: boş belleğe göre seçilir; yetmezse iş bir kez daha geniş bellekle denenir</span></div>

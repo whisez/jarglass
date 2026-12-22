@@ -35,6 +35,11 @@ final class TextNames {
         } catch (CharacterCodingException binary) {
             return data;
         }
+        String l = name.toLowerCase(Locale.ROOT);
+        if (!map.sourceNs.equals("intermediary") && (l.endsWith("accesstransformer.cfg") || l.endsWith("_at.cfg"))) {
+            String out = transformer(text);
+            return out.equals(text) ? data : out.getBytes(StandardCharsets.UTF_8);
+        }
         String out = map.remapString(text);
         if (widener && !out.equals(text) || widener && text.lines().findFirst().orElse("").contains("intermediary")) {
             int nl = out.indexOf('\n');
@@ -44,6 +49,19 @@ final class TextNames {
         if (out.contains("\"package\"")) out = mixinConfig(out);
         out = bare(name, out);
         return out.equals(text) ? data : out.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Forge reads runtime names here, also while building: the readable ones go in a comment. */
+    private String transformer(String text) {
+        StringBuilder b = new StringBuilder();
+        String[] lines = text.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            String line = own(lines[i]), named = map.remapString(line.replaceFirst("\\s*#.*", "")).strip();
+            if (!named.isEmpty() && !line.startsWith(named)) line = line.stripTrailing() + "   # " + named;
+            b.append(line);
+            if (i < lines.length - 1) b.append('\n');
+        }
+        return b.toString();
     }
 
     /** A service file is named after the service. */

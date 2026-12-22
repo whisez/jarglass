@@ -121,7 +121,8 @@ final class SourceRename {
             List<Path> before = new ArrayList<>(), after = new ArrayList<>();
             JarRemapper remapper = new JarRemapper(map, null);
             for (Unit u : units) {
-                before.add(u.jar);
+                // a copy: javac may keep the class path open for a while, and Windows does not replace open files
+                before.add(Files.copy(u.jar, work.resolve("o" + after.size() + ".jar")));
                 Path p = work.resolve(after.size() + ".jar");
                 after.add(p);
                 remapJar(u.classes, p, remapper);
@@ -551,7 +552,7 @@ final class SourceRename {
                     if (!(e.getEnclosingElement() instanceof TypeElement o)) return "?" + kind;
                     String owner = binary(o), name = e.getSimpleName().toString(), desc = descriptor((ExecutableElement) e), k = "M " + owner + " " + name + " " + desc;
                     ClassInfo c = pool.get(owner);
-                    if (c == null || c.method(name, desc) != null) return k;
+                    if (c == null || c.method(name, desc) != null || name.equals(op.to) && c.method(old, desc) != null) return k;
                     // the source says it a little differently than the bytecode: the only one with as many parameters
                     int args = Type.getArgumentTypes(desc).length;
                     String only = null;

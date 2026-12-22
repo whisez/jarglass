@@ -22,7 +22,7 @@ const RENDERER_BUNDLE_ORDER = ["renderer/highlight.js", "renderer/vlist.js", "re
 const RENDERER_BUNDLE_INTO = "renderer/app.js"; // index.html keeps loading all of these <script> tags;
 // the other ones become empty stubs so their tags are harmless no-ops.
 
-const otherTargets = ["electron/main.js", "electron/preload.js", "electron/java-args.js", "electron/code-index.js", "electron/code-worker.js"];
+const otherTargets = ["electron/main.js", "electron/preload.js", "electron/java-args.js", "electron/engine-runner.js", "electron/code-index.js", "electron/code-worker.js"];
 
 const options = {
   compact: true,

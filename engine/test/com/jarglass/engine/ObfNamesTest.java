@@ -39,7 +39,7 @@ class ObfNamesTest {
     private static final Map<String, String> NAMES = Map.ofEntries(
             Map.entry("p/Shape", "x/a"), Map.entry("p/Named", "x/b"), Map.entry("p/Base", "x/c"), Map.entry("p/Square", "x/d"), Map.entry("p/Point", "x/e"), Map.entry("p/BadState", "x/f"), Map.entry("p/Keep", "x/g"),
             Map.entry("p/Main", "x/Main"), Map.entry("*.area", "a"), Map.entry("*.label", "b"), Map.entry("*.side", "a"), Map.entry("*.setSide", "a"), Map.entry("*.getSide", "c"),
-            Map.entry("*.col", "a"), Map.entry("*.tags", "b"), Map.entry("*.sum", "a"), Map.entry("*.ONE", "a"), Map.entry("*.one", "a"), Map.entry("*.random", "b"), Map.entry("*.next", "b"), Map.entry("*.number", "c"), Map.entry("*.add", "a"));
+            Map.entry("*.col", "a"), Map.entry("*.tags", "b"), Map.entry("*.sum", "c"), Map.entry("*.ONE", "a"), Map.entry("*.one", "a"), Map.entry("*.random", "b"), Map.entry("*.next", "b"), Map.entry("*.number", "c"), Map.entry("*.add", "a"));
 
     private Map<String, byte[]> shrunk(boolean sourceFile) throws Exception { return Samples.shrink(Samples.compile(dir, "c" + sourceFile, 17, SOURCES), NAMES, sourceFile); }
 

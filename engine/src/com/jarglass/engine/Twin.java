@@ -231,8 +231,8 @@ final class Twin {
                 else if (h.getTag() > Opcodes.H_PUTSTATIC && d.bsm.getOwner().equals("java/lang/invoke/LambdaMetafactory")) {
                     boolean named = h.getTag() == Opcodes.H_INVOKESTATIC || h.getName().equals("<init>");
                     String call = (named ? h.getOwner() + "." : "") + h.getName() + h.getDesc();
-                    if (h.getName().equals("<init>")) { out.add("başlangıç → new " + h.getOwner()); out.add("new " + h.getOwner() + " → " + call); }
-                    else out.add("başlangıç → " + call);
+                    if (h.getName().equals("<init>")) { out.add("başlangıç → new " + h.getOwner() + " → " + call); out.add("new " + h.getOwner() + " → " + call + " → dönüş"); }
+                    else out.add("başlangıç → " + call + " → dönüş");
                     out.add(call + " → dönüş");
                 }
             }

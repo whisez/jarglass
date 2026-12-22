@@ -37,25 +37,45 @@ final class ClassGuard {
     static String nameOf(byte[] b) {
         try {
             return looksLikeClass(b) ? new ClassReader(knownVersion(b)).getClassName() : null;
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             return null;
         }
     }
 
-    /** @return null when the class can be read to the end, otherwise why not */
+    /**
+     * @return the class itself when it can be read to the end, a copy without its stack maps or debug data when only those
+     *     are damaged, or null when it cannot be read
+     */
+    static byte[] readable(byte[] b) {
+        if (!looksLikeClass(b)) return null;
+        try {
+            new ClassReader(b).accept(new ClassNode(), 0);
+            return b;
+        } catch (RuntimeException | StackOverflowError ignored) {}
+        for (int skip : new int[]{ClassReader.SKIP_FRAMES, ClassReader.SKIP_DEBUG, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG}) {
+            try {
+                ClassWriter cw = new ClassWriter(0);
+                new ClassReader(b).accept(cw, skip);
+                return cw.toByteArray();
+            } catch (RuntimeException | StackOverflowError ignored) {}
+        }
+        return null;
+    }
+
+    /** @return null when the class can be read, otherwise why not */
     static String problem(byte[] b) {
         if (b.length == 0) return "dosya boş";
         if (!looksLikeClass(b)) return "sınıf dosyası değil";
+        if (readable(b) != null) return null;
         try {
-            new ClassReader(b).accept(new ClassNode(), ClassReader.SKIP_FRAMES);
-            return null;
-        } catch (RuntimeException first) {
-            try { // damaged debug data alone is no reason to lose a class
-                new ClassReader(b).accept(new ClassNode(), ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
-                return null;
-            } catch (RuntimeException e) {
-                return first instanceof ArrayIndexOutOfBoundsException ? "dosya yarım ya da bozuk" : "okunamıyor (" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()) + ")";
-            }
+            new ClassReader(b).accept(new ClassNode(), ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+            return "okunamıyor";
+        } catch (StackOverflowError e) {
+            return "iç içe geçmiş verisi yığını taşırıyor";
+        } catch (IndexOutOfBoundsException e) {
+            return "dosya yarım ya da bozuk";
+        } catch (RuntimeException e) {
+            return "okunamıyor (" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()) + ")";
         }
     }
 
