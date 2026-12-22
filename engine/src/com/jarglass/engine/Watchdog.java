@@ -115,7 +115,8 @@ final class Watchdog {
     private static boolean stop(ThreadGroup group, Thread main) throws InterruptedException {
         for (int i = 0; i < 20; i++) {
             group.interrupt(); // again and again: a thread may have been started, or have cleared its flag, meanwhile
-            main.join(100);
+            if (main.isAlive()) main.join(100);
+            else Thread.sleep(100); // its helpers may need a moment longer
             if (group.activeCount() == 0) return true;
         }
         Thread[] left = new Thread[group.activeCount() + 8];
@@ -143,7 +144,7 @@ final class Watchdog {
             for (StackTraceElement e : main.getStackTrace()) at.append("\tat ").append(e).append('\n');
             System.err.println("Motor yanıt vermiyor:\n" + at);
             Out.emit("error", Map.of("msg", "Motor takıldı: " + limitMs / 60_000 + " dakikadır hiçbir ilerleme yok (aşama: " + Out.currentStage() + ")", "detail", at.toString()));
-            Main.killChildren();
+            com.jarglass.cancel.ParentWatch.killChildren();
             Runtime.getRuntime().halt(STUCK);
         }, "process-watch");
         t.setDaemon(true);

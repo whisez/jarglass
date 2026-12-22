@@ -4,9 +4,11 @@ import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.Inflater;
@@ -48,6 +50,7 @@ final class LenientZip {
         for (int i = b.length - 22; i >= Math.max(0, b.length - 65_557); i--) {
             if (buf.getInt(i) == END) { eocd = i; break; }
         }
+        if (eocd >= 0 && at(0, LOCAL) && at(startOf(buf, eocd, 0), LOCAL) && nested(buf, eocd, 0, b.length)) eocd = -1;
         boolean table = eocd >= 0 && readTable(eocd);
         if (!table) scanLocalHeaders(only);
         else if (!failed.isEmpty()) {
@@ -56,6 +59,37 @@ final class LenientZip {
         }
         for (String n : failed) into.note("Okunamayan girdi atlandı: " + JarContents.shortName(n));
         return eocd < 0;
+    }
+
+    /**
+     * A file cut off behind a jar stored inside it ends with the table of contents of that inner jar, and every reader
+     * takes the inner one for the whole. It shows in something following the end record and in an archive in front.
+     * @param base position in the file of the first byte of the buffer
+     */
+    private static boolean nested(ByteBuffer tail, int eocd, long base, long fileSize) {
+        return startOf(tail, eocd, base) > 0 && base + eocd + 22 + (tail.getShort(eocd + 20) & 0xffff) != fileSize;
+    }
+
+    /** Where the archive that this end record belongs to begins, if the record tells the truth. */
+    private static long startOf(ByteBuffer tail, int eocd, long base) {
+        return base + eocd - (tail.getInt(eocd + 12) & 0xffffffffL) - (tail.getInt(eocd + 16) & 0xffffffffL);
+    }
+
+    static boolean endsInsideNestedJar(Path file) throws IOException {
+        try (RandomAccessFile f = new RandomAccessFile(file.toFile(), "r")) {
+            long size = f.length();
+            if (size < 30 || size > Integer.MAX_VALUE - 16 || Integer.reverseBytes(f.readInt()) != LOCAL) return false;
+            byte[] t = new byte[(int) Math.min(size, 65_557)];
+            f.seek(size - t.length);
+            f.readFully(t);
+            ByteBuffer tail = ByteBuffer.wrap(t).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = t.length - 22; i >= 0; i--) if (tail.getInt(i) == END) {
+                if (!nested(tail, i, size - t.length, size)) return false;
+                f.seek(startOf(tail, i, size - t.length));
+                return Integer.reverseBytes(f.readInt()) == LOCAL; // otherwise the offsets are just wrong
+            }
+            return false;
+        }
     }
 
     private boolean at(long p, int signature) {

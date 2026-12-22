@@ -1,5 +1,6 @@
 package com.jarglass.engine;
 
+import com.jarglass.cancel.ParentWatch;
 import com.jarglass.engine.deobf.DeobfPipeline;
 import com.jarglass.engine.protect.JarProtector;
 import java.nio.charset.StandardCharsets;
@@ -18,27 +19,6 @@ import java.util.Map;
  *   versions  <cacheDir>
  */
 public final class Main {
-    /** Ends this process when the app that started it is gone, however it ended. Nothing may keep running unseen. */
-    private static void watchParent() {
-        Long pid = Long.getLong("jarglass.parent");
-        if (pid == null) return;
-        // the handle also knows when the process was started, so another process that gets the same number later is not mistaken for it
-        ProcessHandle parent = ProcessHandle.of(pid).orElse(null);
-        Thread t = new Thread(() -> {
-            while (parent != null && parent.isAlive()) {
-                try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
-            }
-            killChildren();
-            Runtime.getRuntime().halt(4);
-        }, "parent-watch");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    static void killChildren() {
-        ProcessHandle.current().descendants().forEach(ProcessHandle::destroyForcibly);
-    }
-
     /** Windows hands arguments over in the system code page, which cannot hold every file name: those come encoded. */
     static String argument(String a) {
         return a.startsWith("b64:") ? new String(Base64.getDecoder().decode(a.substring(4)), StandardCharsets.UTF_8) : a;
@@ -57,7 +37,7 @@ public final class Main {
         // Turkish (and other) locales break case-insensitive ASCII handling ("META-INF" -> "meta-ınf").
         java.util.Locale.setDefault(java.util.Locale.ROOT);
         Out.init();
-        watchParent();
+        ParentWatch.start();
         for (int i = 0; i < args.length; i++) args[i] = argument(args[i]);
         if (args.length < 1) {
             System.err.println("usage: analyze <jar> | inventory <jar> | decompile <base64 json> | versions <cacheDir>");
@@ -160,7 +140,6 @@ public final class Main {
                     Watchdog.guardProcess(Thread.currentThread(), 15 * 60_000L);
                     new DecompileJob(cfg).run();
                 }
-                case "legacy-vineflower" -> LegacyVineflower.child(args); // only started by the engine itself
                 case "protect" -> {
                     String json = new String(Base64.getDecoder().decode(args[1]), StandardCharsets.UTF_8);
                     JarProtector.Config cfg = Out.GSON.fromJson(json, JarProtector.Config.class);

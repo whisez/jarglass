@@ -95,6 +95,7 @@ public final class JarContents {
     private void closeNotes() {
         if (moreNotes > 0) notes.add("… ve " + moreNotes + " benzer not daha");
         moreNotes = 0;
+        if (room.exhausted()) notes.add("Kalan girdiler okunmadan bırakıldı: arşiv açılınca sınırları kat kat aşıyor (zip bombası olabilir)");
     }
 
     /** Names that were read from inside a class because its entry name was unusable: a real entry of that name goes first. */
@@ -144,6 +145,7 @@ public final class JarContents {
     static JarContents read(Path file, Room room) throws IOException {
         JarContents jc = new JarContents(file.getFileName().toString(), Files.size(file), room);
         Set<String> doubtful = new HashSet<>();
+        if (LenientZip.endsInsideNestedJar(file)) return lenient(jc.name, Files.readAllBytes(file), room, null);
         try (ZipFile zf = new ZipFile(file.toFile())) {
             Enumeration<? extends ZipEntry> en = zf.entries();
             int total = zf.size(), i = 0;
@@ -151,9 +153,9 @@ public final class JarContents {
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
                 if ((++i & 255) == 0) Out.progress("read", i, total, null);
-                if (room.exhausted()) { jc.note((total - i + 1) + " girdi okunmadan bırakıldı: arşiv açılınca sınırları kat kat aşıyor"); break; }
+                if (room.exhausted()) break;
                 String raw = e.getName();
-                if (!seen.add(raw)) { doubtful.add(raw); continue; } // ZipFile can only reach the last one
+                if (!seen.add(raw)) doubtful.add(raw); // which one ZipFile hands out for a repeated name is not promised
                 String use = raw;
                 if (e.isDirectory() && (e.getSize() == 0 || (use = disguised(raw)) == null)) continue;
                 try (InputStream in = zf.getInputStream(e)) {
